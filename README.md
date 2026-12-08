@@ -64,9 +64,36 @@ Qdrant에 저장되는 이미지 항목의 metadata:
   "image_base64": "이미지 파일 자체 (5MB 이하일 때만, base64)"
 }
 ```
+이미지 항목에는 아래 "문서 메타정보"의 키도 함께 저장됨.
 `image_base64`가 있으면 로컬 파일이 사라져도 Qdrant만으로 이미지를 복원할 수 있음. `source`+`page`(+`image_index`)로 정확히 특정 이미지를 filter 조회할 수 있게 설계됨 — 별도로 구현 중인 `qdrant_view_image(source, page)` 같은 "이미지를 실제로 보여주는" MCP 도구와 연동 가능.
 
 Tesseract나 Ollama가 설치/실행되어 있지 않으면 해당 기능만 조용히 빠지고 나머지는 정상 동작.
+
+## 문서 메타정보
+
+GUI "벡터저장소 파일등록" 상자의 "메타정보" 영역 값이 모든 등록 방식(파일/폴더/드래그 앤 드롭/텍스트 붙여넣기)의 텍스트·이미지 청크 metadata에 저장됨. 텍스트 청크의 기본 키(`source`, `title`, `type`, `chunk_index`)는 그대로임.
+
+| 키 | 값 | 비고 |
+|---|---|---|
+| `doc_type` | 문서유형 | 입력했을 때만 |
+| `biz_type` | 사업유형 | 입력했을 때만 |
+| `doc_version` | 버전 | 입력했을 때만 |
+| `tags` | 태그 문자열 목록 | 쉼표로 구분해 입력, 입력했을 때만 |
+| `doc_date` | `YYYY-MM-DD` | 비우면 파일 마지막 수정일(붙여넣은 텍스트는 등록일) |
+| `file_hash` | SHA-256 | 원본 파일(붙여넣은 텍스트는 본문) |
+| `registered_at` | ISO 8601 시각 | |
+
+위 5개 입력 항목 중 하나라도 입력하면 각 청크 본문 맨 앞에 머리말 한 줄이 붙음:
+
+```
+[유형: 요구사항 | 사업: SI 구축 | 날짜: 2026-11-20 | 버전: 1.2 | 태그: 보안, 인증 | 문서: xxx.pdf]
+```
+
+이때 텍스트 청크는 머리말 포함 900자 이내로 자름(임베딩 모델 512토큰 제한). 입력이 없으면 머리말 없이 기존 1100자 청크. 이미지 설명 항목에는 머리말만 붙이고 자르지 않음. 머리말의 긴 값은 잘라서 표시(metadata에는 전체 저장).
+
+작성날짜는 직접 입력하거나 옆의 달력 버튼으로 고름. 문서유형/사업유형/태그는 실제 등록에 쓴 값이 `config.json`의 `doc_type_history`/`biz_type_history`/`tags_history`(최근 20개)에 남아 드롭다운에 표시되며, "입력 이력 지우기"로 삭제함.
+
+CLI(`python register.py`)는 입력 항목 없이 등록하며 자동 항목만 저장됨. 함수 호출 시에는 `register.main(..., doc_meta={...})`.
 
 ## 설정 (`config.json`)
 
@@ -79,6 +106,8 @@ Tesseract나 Ollama가 설치/실행되어 있지 않으면 해당 기능만 조
   "tesseract_cmd": "Tesseract 실행 파일 경로",
   "process_images": "y",
   "store_image_base64": "y",
+  "doc_type_options": ["제안서", "제안요청서", "과업지시서", "요구사항", "설계서", "시험", "매뉴얼", "회의록", "보고서", "기타"],
+  "biz_type_options": ["SI 구축", "유지보수(운영)", "컨설팅", "연구개발(R&D)", "사내업무", "기타"],
   "wiki_site_url": "사내 MediaWiki 주소 (예: pms.utinfo.co.kr)",
   "wiki_path": "위키 경로 (예: /mediawiki/)",
   "wiki_username": "위키 로그인 계정 (봇 패스워드 형식이면 User@BotName)",
@@ -137,8 +166,9 @@ Tesseract나 Ollama가 설치/실행되어 있지 않으면 해당 기능만 조
 | `register.exe` (CLI) | 빌드 중단 — 더 이상 사용 안 함 |
 | `qdrant_register_gui.exe` (GUI) | 현재 사용 중, pptx/xlsx/hwpx 이미지 추출까지 반영된 최신 버전 |
 
-재빌드 명령:
+재빌드 명령 (의존성 버전은 `requirements-build.txt`에 고정 - 새 가상환경에 설치해서 빌드):
 ```bash
+py -m pip install -r requirements-build.txt
 cd C:\Claude_DEV\qdrant_rag
 py -m PyInstaller register.spec        # CLI (참고용, 미사용)
 py -m PyInstaller qdrant_register_gui.spec   # GUI

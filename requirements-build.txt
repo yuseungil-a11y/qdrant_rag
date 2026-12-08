@@ -1,0 +1,41 @@
+# Windows 배포 빌드용 고정 버전 (v3.3.3 배포판에 들어 있던 버전 기준).
+# 새 가상환경에서: pip install -r requirements-build.txt && pyinstaller qdrant_register_gui.spec
+# 3.3.3 배포판은 Python 3.14로 빌드됨.
+mcp[cli]==1.29.0
+typer==0.27.1
+click==8.4.2
+httpx==0.28.1
+httpx-sse==0.4.3
+python-multipart==0.0.32
+anyio==4.13.0
+httpx2==2.9.1
+httpcore2==2.9.1
+pydantic==2.13.4
+pydantic_core==2.46.4
+pydantic-settings==2.15.0
+starlette==1.6.0
+sse-starlette==3.4.6
+uvicorn==0.42.0
+jsonschema==4.26.0
+truststore==0.10.4
+certifi==2026.2.25
+cryptography==46.0.6
+requests==2.32.5
+urllib3==2.6.3
+charset-normalizer==3.4.6
+idna==3.18
+PyMuPDF==1.27.2.2
+python-docx==1.2.0
+python-pptx==1.0.2
+openpyxl==3.1.5
+pyhwp==0.1b15
+pytesseract==0.3.13
+pillow==12.1.1
+lxml==6.0.2
+beautifulsoup4==4.14.3
+mwclient==0.11.0
+numpy==2.4.3
+tkinterdnd2==0.6.2
+pywin32==311
+six
+pyinstaller==6.22.3

@@ -47,6 +47,7 @@ PATH에 있으면 자동으로 찾고, 없으면 config.json의 tesseract_cmd에
 """
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import logging
@@ -143,6 +144,12 @@ CONFIG_PATH = SCRIPT_DIR / "config.json"
 # 상태를 빈 값 검사 하나로 확실하게 판정할 수 있게 함.
 SAMPLE_MCP_URL = "https://pms.utinfo.co.kr/mcp?key=발급키 입력"
 
+# GUI "메타정보" 콤보박스의 기본 목록 - config.json의 doc_type_options/biz_type_options로 바꿀 수 있다.
+DEFAULT_DOC_TYPE_OPTIONS = [
+    "제안서", "제안요청서", "과업지시서", "요구사항", "설계서", "시험", "매뉴얼", "회의록", "보고서", "기타",
+]
+DEFAULT_BIZ_TYPE_OPTIONS = ["SI 구축", "유지보수(운영)", "컨설팅", "연구개발(R&D)", "사내업무", "기타"]
+
 DEFAULT_CONFIG = {
     # 실제 서버 주소/키는 이 소스에 넣지 말고 config.json에서만 관리 (config.json은 git 추적 제외)
     "mcp_url": "",  # 개인 저장소 - 설정 화면에는 SAMPLE_MCP_URL이 예시로만 보임
@@ -155,6 +162,13 @@ DEFAULT_CONFIG = {
     "process_images": "y",  # y: 이미지 추출/OCR/캡션 처리, n: 이미지는 건너뛰고 텍스트만 등록
     "store_image_base64": "y",  # y: 이미지 파일 자체를 base64로 인코딩해 Qdrant metadata에 함께 저장
     "translate_caption": "y",  # y: 영어 캡션을 한글로도 번역해서 함께 저장, n: 영어 캡션만 저장(더 빠름)
+    "doc_type_options": DEFAULT_DOC_TYPE_OPTIONS,  # 메타정보 "문서유형" 선택 목록
+    "biz_type_options": DEFAULT_BIZ_TYPE_OPTIONS,  # 메타정보 "사업유형" 선택 목록
+    "last_doc_type": "",  # GUI가 마지막 선택값을 기억하는 용도
+    "last_biz_type": "",
+    "doc_type_history": [],  # 실제 등록에 쓴 값(최근순) - 드롭다운에 기본 목록 뒤로 표시
+    "biz_type_history": [],
+    "tags_history": [],
 }
 
 MAX_BASE64_IMAGE_BYTES = 5 * 1024 * 1024  # 이보다 큰 이미지는 용량 문제로 base64 저장 생략
@@ -170,6 +184,18 @@ def describe_exception(exc: BaseException) -> str:
         inner = " | ".join(describe_exception(e) for e in exc.exceptions)
         return f"{exc} -> {inner}"
     return f"{type(exc).__name__}: {exc}"
+
+
+def _is_tool_error(result) -> bool:
+    """MCP 툴 호출 결과가 오류인지 판정한다. mcp 1.x는 isError, 2.x는 is_error라서 한쪽
+    이름만 보면 다른 버전에서 서버 오류가 성공으로 처리된다."""
+    return bool(getattr(result, "isError", False) or getattr(result, "is_error", False))
+
+
+def _structured_content(result):
+    """툴 결과의 구조화 응답 - mcp 1.x는 structuredContent, 2.x는 structured_content."""
+    value = getattr(result, "structuredContent", None)
+    return value if value is not None else getattr(result, "structured_content", None)
 
 
 def parse_yn(value, default: bool = True) -> bool:
@@ -204,6 +230,71 @@ def save_mcp_urls(mcp_url: str, mcp_url_shared: str, mcp_url_proposal: str = "")
     MCP_URL = mcp_url
     MCP_URL_SHARED = mcp_url_shared
     MCP_URL_PROPOSAL = mcp_url_proposal
+
+
+def get_option_list(key: str) -> list[str]:
+    """config.json의 선택 목록(doc_type_options/biz_type_options)을 읽는다. 키가 없거나
+    목록 형태가 아니거나 비어 있으면 기본 목록을 쓴다."""
+    value = CONFIG.get(key)
+    if isinstance(value, list):
+        items = [str(v).strip() for v in value if str(v).strip()]
+        if items:
+            return items
+    return list(DEFAULT_CONFIG[key])
+
+
+def _update_config_values(values: dict) -> None:
+    """config.json에서 지정한 키만 바꾼다. 자동으로 호출되는 저장이라, config.json을 읽지
+    못하는 상태(문법 오류 등)에서 기본값으로 덮어써 서버 URL을 날리지 않도록 파일을 다시
+    읽어 해당 키만 갱신한다. 실패해도 등록에는 영향 없음."""
+    CONFIG.update(values)
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        if all(key in data and data[key] == value for key, value in values.items()):
+            return
+        data.update(values)
+        CONFIG_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as e:
+        _log.warning("메타정보 입력값 저장 실패: %s", e)
+
+
+def save_last_doc_meta(doc_type: str, biz_type: str) -> None:
+    """문서유형/사업유형의 마지막 선택값을 config.json에 기억해둔다."""
+    _update_config_values({"last_doc_type": doc_type, "last_biz_type": biz_type})
+
+
+HISTORY_LIMIT = 20  # 항목별로 기억하는 사용자 입력값 개수
+
+
+def get_history(key: str) -> list[str]:
+    value = CONFIG.get(key)
+    if not isinstance(value, list):
+        return []
+    return list(dict.fromkeys(v.strip() for v in value if isinstance(v, str) and v.strip()))[:HISTORY_LIMIT]
+
+
+def get_dropdown_values(options_key: str, history_key: str) -> list[str]:
+    """드롭다운 목록: 기본(설정) 목록 뒤에 사용자 입력값을 최근순으로."""
+    return list(dict.fromkeys(get_option_list(options_key) + get_history(history_key)))
+
+
+def record_doc_meta_history(doc_meta: dict) -> None:
+    """실제로 등록을 시작할 때 호출한다. doc_meta는 normalize_doc_meta() 결과.
+    기본 목록에 이미 있는 값은 이력에 넣지 않는다."""
+    values = {}
+    for history_key, value, base in (
+        ("doc_type_history", doc_meta.get("doc_type"), get_option_list("doc_type_options")),
+        ("biz_type_history", doc_meta.get("biz_type"), get_option_list("biz_type_options")),
+        ("tags_history", ", ".join(doc_meta.get("tags", [])), []),
+    ):
+        if value and value not in base:
+            values[history_key] = [value] + [v for v in get_history(history_key) if v != value][:HISTORY_LIMIT - 1]
+    if values:
+        _update_config_values(values)
+
+
+def clear_doc_meta_history() -> None:
+    _update_config_values({"doc_type_history": [], "biz_type_history": [], "tags_history": []})
 
 
 def check_key_status(mcp_url: str, timeout: float = 5.0) -> dict:
@@ -982,7 +1073,7 @@ async def _call_store_with_retry(session: ClientSession, store_tool: str, info: 
         except Exception as e:
             message = describe_exception(e)
         else:
-            if not getattr(result, "isError", False):
+            if not _is_tool_error(result):
                 return True
             message = "\n".join(b.text for b in result.content if hasattr(b, "text")) or str(result)
         if attempt < STORE_MAX_RETRIES:
@@ -1048,7 +1139,7 @@ async def _store_in_batches(
             last_message = ""
             for attempt in range(1, STORE_MAX_RETRIES + 1):
                 result = await session.call_tool(batch_tool, {"items": items})
-                if not getattr(result, "isError", False):
+                if not _is_tool_error(result):
                     batch_ok = True
                     break
                 last_message = "\n".join(b.text for b in result.content if hasattr(b, "text")) or str(result)
@@ -1087,6 +1178,126 @@ async def _store_in_batches(
     return succeeded
 
 
+# ---------------------------------------------------------------
+# 문서 메타정보 (doc_type/biz_type/doc_date/doc_version/tags + 자동 항목)
+# ---------------------------------------------------------------
+# 머리말을 붙인 청크는 "머리말 + 줄바꿈 + 본문"이 이 글자 수 이내가 되도록 본문을 더 잘게
+# 자른다(임베딩 모델의 512토큰 제한). 머리말이 없으면 기존 CHUNK_SIZE를 그대로 쓴다.
+HEADER_CHUNK_LIMIT = 900
+# 비정상적으로 긴 입력이 본문 청크 크기를 망가뜨리지 않도록 하는 머리말 상한
+# (metadata에는 입력값을 자르지 않고 그대로 저장한다)
+HEADER_VALUE_MAX = 30
+HEADER_TAGS_MAX = 100
+HEADER_TITLE_MAX = 80
+HEADER_MAX = 300
+
+_DOC_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def is_valid_doc_date(value: str) -> bool:
+    """YYYY-MM-DD 형식이면서 실제로 존재하는 날짜인지 확인."""
+    if not _DOC_DATE_RE.fullmatch(value):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
+
+
+def normalize_doc_meta(doc_meta: dict | None) -> dict:
+    """사용자가 입력한 메타정보를 정리한다. 빈 항목은 키 자체를 넣지 않는다.
+    tags는 쉼표 구분 문자열이나 문자열 목록 모두 받아 목록으로 만든다."""
+    result: dict = {}
+    if not doc_meta:
+        return result
+    for key in ("doc_type", "biz_type", "doc_date", "doc_version"):
+        value = str(doc_meta.get(key) or "").strip()
+        if value:
+            result[key] = value
+    if "doc_date" in result and not is_valid_doc_date(result["doc_date"]):
+        raise ValueError(f"작성날짜는 YYYY-MM-DD 형식이어야 합니다: {result['doc_date']!r}")
+    tags = doc_meta.get("tags") or []
+    if isinstance(tags, str):
+        tags = tags.split(",")
+    tags = list(dict.fromkeys(t for t in (str(tag).strip() for tag in tags if tag is not None) if t))
+    if tags:
+        result["tags"] = tags
+    return result
+
+
+def describe_doc_meta(user_meta: dict) -> str:
+    """등록 시작 로그의 "적용 메타:" 뒤에 붙일 한 줄 요약 (user_meta는 normalize_doc_meta 결과)."""
+    labels = (("doc_type", "유형"), ("biz_type", "사업"), ("doc_date", "날짜"),
+              ("doc_version", "버전"), ("tags", "태그"))
+    parts = []
+    for key, label in labels:
+        if key in user_meta:
+            value = ", ".join(user_meta[key]) if key == "tags" else user_meta[key]
+            parts.append(f"{label}: {value}")
+    if "doc_date" not in user_meta:
+        parts.append("날짜: 자동(파일 수정일, 붙여넣은 텍스트는 등록일)")
+    if not user_meta:
+        parts.insert(0, "입력 없음")
+    return " | ".join(parts)
+
+
+def _clip(value: str, limit: int) -> str:
+    value = " ".join(value.split())  # 줄바꿈 등을 없애 머리말이 항상 한 줄이 되게 함
+    return value if len(value) <= limit else value[:limit - 1] + "…"
+
+
+def build_header(user_meta: dict, doc_date: str, title: str) -> str:
+    """본문 앞에 붙일 한 줄 머리말. 사용자가 아무것도 입력하지 않았으면 빈 문자열."""
+    if not user_meta:
+        return ""
+    parts = []
+    if "doc_type" in user_meta:
+        parts.append(f"유형: {_clip(user_meta['doc_type'], HEADER_VALUE_MAX)}")
+    if "biz_type" in user_meta:
+        parts.append(f"사업: {_clip(user_meta['biz_type'], HEADER_VALUE_MAX)}")
+    if doc_date:
+        parts.append(f"날짜: {doc_date}")
+    if "doc_version" in user_meta:
+        parts.append(f"버전: {_clip(user_meta['doc_version'], HEADER_VALUE_MAX)}")
+    if "tags" in user_meta:
+        parts.append(f"태그: {_clip(', '.join(user_meta['tags']), HEADER_TAGS_MAX)}")
+    parts.append(f"문서: {_clip(title, HEADER_TITLE_MAX)}")
+    return "[" + _clip(" | ".join(parts), HEADER_MAX - 2) + "]"
+
+
+def _make_doc_context(user_meta: dict, title: str, file_hash: str, fallback_date: str) -> dict:
+    """문서 하나의 모든 청크(텍스트/이미지)에 공통으로 적용할 추가 metadata와 머리말."""
+    metadata = dict(user_meta)
+    metadata["file_hash"] = file_hash
+    metadata["registered_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    if "doc_date" not in metadata and fallback_date:
+        metadata["doc_date"] = fallback_date
+    return {
+        "metadata": metadata,
+        "header": build_header(user_meta, metadata.get("doc_date", ""), normalize_source(title)),
+    }
+
+
+def file_doc_context(path: Path, doc_meta: dict | None = None) -> dict:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+    try:
+        modified = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d")
+    except (OSError, OverflowError, ValueError):
+        modified = ""
+    return _make_doc_context(normalize_doc_meta(doc_meta), path.name, digest.hexdigest(), modified)
+
+
+def text_doc_context(title: str, text: str, doc_meta: dict | None = None) -> dict:
+    return _make_doc_context(
+        normalize_doc_meta(doc_meta), title, hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        datetime.now().strftime("%Y-%m-%d"),
+    )
+
+
 def normalize_source(value: str) -> str:
     """macOS(APFS/HFS+)는 한글 등 조합 가능한 유니코드를 NFD(분해형)로 반환하는 경우가 많은데,
     Windows/일반적으로 타이핑되는 문자열은 NFC(조합형)이다. 같은 파일이라도 등록한 OS에 따라
@@ -1098,6 +1309,7 @@ def normalize_source(value: str) -> str:
 
 async def register_text_chunks_raw(
     sessions: list[tuple[ClientSession, str]], source: str, title: str, text: str, progress_callback=None,
+    doc_context: dict | None = None,
 ) -> list[tuple[str, dict]]:
     """source/title을 직접 지정해서 텍스트를 등록 (파일이 아니라 붙여넣은 텍스트 등에도 재사용).
     sessions: [(session, store_tool), ...] - 체크된 저장 대상 전부(개인/공용)에 동일한 내용을 저장.
@@ -1106,9 +1318,12 @@ async def register_text_chunks_raw(
         return []
     source = normalize_source(source)
     title = normalize_source(title)
-    chunks = chunk_text(text)
+    extra = doc_context["metadata"] if doc_context else {}
+    header = doc_context["header"] if doc_context else ""
+    prefix = f"{header}\n" if header else ""
+    chunks = chunk_text(text, size=HEADER_CHUNK_LIMIT - len(prefix) if prefix else CHUNK_SIZE)
     records = [
-        (chunk, {"source": source, "title": title, "type": "text", "chunk_index": idx})
+        (prefix + chunk, {**extra, "source": source, "title": title, "type": "text", "chunk_index": idx})
         for idx, chunk in enumerate(chunks)
     ]
     result: list[tuple[str, dict]] = []
@@ -1121,13 +1336,15 @@ async def register_text_chunks_raw(
 
 async def register_text_chunks(
     sessions: list[tuple[ClientSession, str]], path: Path, text: str, progress_callback=None,
+    doc_context: dict | None = None,
 ) -> list[tuple[str, dict]]:
     """Qdrant에 실제로 보낸 (information, metadata) 목록을 그대로 반환 (덤프 파일 작성에 재사용)."""
-    return await register_text_chunks_raw(sessions, str(path), path.name, text, progress_callback)
+    return await register_text_chunks_raw(sessions, str(path), path.name, text, progress_callback, doc_context)
 
 
 async def register_images(
     sessions: list[tuple[ClientSession, str]], path: Path, images_meta: list[dict], progress_callback=None,
+    doc_context: dict | None = None,
 ) -> list[tuple[str, dict]]:
     """Qdrant에 실제로 보낸 (information, metadata) 목록을 그대로 반환 (덤프 파일 작성에 재사용)."""
     source = normalize_source(str(path))
@@ -1146,9 +1363,12 @@ async def register_images(
             parts.append(f"이미지 내 텍스트(OCR): {meta['ocr_text']}")
         if not meta["caption"] and not meta["ocr_text"]:
             parts.append("(캡션/OCR 텍스트 없음, 이미지 파일로만 저장됨)")
+        if doc_context and doc_context["header"]:
+            parts.insert(0, doc_context["header"])
         info = "\n".join(parts)
 
         metadata = {
+            **(doc_context["metadata"] if doc_context else {}),
             "source": source, "title": title,
             "type": "image", "page": meta["page"],
             "image_index": meta["image_index"],
@@ -1212,14 +1432,19 @@ TEXT_AND_IMAGE_PROCESSORS = {
 }
 
 
-async def register_file(sessions: list[tuple[ClientSession, str]], path: Path, progress_callback=None):
+async def register_file(
+    sessions: list[tuple[ClientSession, str]], path: Path, progress_callback=None, doc_meta: dict | None = None,
+):
     ext = path.suffix.lower()
 
     if ext in TEXT_AND_IMAGE_PROCESSORS:
         text, images_meta = TEXT_AND_IMAGE_PROCESSORS[ext](path, progress_callback=progress_callback)
-        text_records = await register_text_chunks(sessions, path, text, progress_callback)
+        # 해시는 실제로 저장할 내용이 있을 때만 계산한다
+        doc_context = file_doc_context(path, doc_meta) if text.strip() or images_meta else None
+        text_records = await register_text_chunks(sessions, path, text, progress_callback, doc_context)
         image_records = (
-            await register_images(sessions, path, images_meta, progress_callback) if images_meta else []
+            await register_images(sessions, path, images_meta, progress_callback, doc_context)
+            if images_meta else []
         )
         write_extraction_dump(path, text_records, image_records)
         print(f"등록 완료: {path.name} (텍스트 {len(text_records)}청크, 이미지 {len(image_records)}개)")
@@ -1236,7 +1461,8 @@ async def register_file(sessions: list[tuple[ClientSession, str]], path: Path, p
             "page": None, "image_index": 1, "image_path": str(path),
             "ocr_text": ocr_text, "caption": caption, "caption_ko": caption_ko,
         }]
-        image_records = await register_images(sessions, path, meta, progress_callback)
+        doc_context = file_doc_context(path, doc_meta)
+        image_records = await register_images(sessions, path, meta, progress_callback, doc_context)
         write_extraction_dump(path, [], image_records)
         print(f"등록 완료: {path.name} (이미지 {len(image_records)}개)")
         return
@@ -1245,13 +1471,15 @@ async def register_file(sessions: list[tuple[ClientSession, str]], path: Path, p
     if not text.strip():
         print(f"건너뜀(내용 없음): {path.name}")
         return
-    text_records = await register_text_chunks(sessions, path, text, progress_callback)
+    doc_context = file_doc_context(path, doc_meta)
+    text_records = await register_text_chunks(sessions, path, text, progress_callback, doc_context)
     write_extraction_dump(path, text_records, [])
     print(f"등록 완료: {path.name} (텍스트 {len(text_records)}청크)")
 
 
 async def register_targets(
     sessions: list[tuple[ClientSession, str]], targets: list[Path], progress_callback=None, stop_event=None,
+    doc_meta: dict | None = None,
 ):
     """파일/폴더가 섞인 경로 목록을 받아 실제 파일 목록으로 펼친 뒤 등록.
     stop_event(threading.Event)가 있고 set돼 있으면, 다음 파일을 시작하기 전에 멈춘다
@@ -1294,7 +1522,7 @@ async def register_targets(
                 pass
 
         try:
-            await register_file(sessions, f, progress_callback=_unit_progress)
+            await register_file(sessions, f, progress_callback=_unit_progress, doc_meta=doc_meta)
         except Exception as e:
             # 실사용 보고(2026-09-19): 파일 하나에서 예외(예: MCP 세션 TaskGroup 오류)가
             # 나면 여기서 try/except 없이 그대로 위로 전파돼 register_targets 전체가
@@ -1314,7 +1542,7 @@ async def register_targets(
 async def main(
     targets: Path | list[Path], progress_callback=None,
     personal: bool = True, shared: bool = False, proposal: bool = False,
-    stop_event=None,
+    stop_event=None, doc_meta: dict | None = None,
 ):
     """personal/shared/proposal: 각각 개인/공용/제안서 자료 저장소 등록 여부. 여러 개가
     True면 같은 내용을 그만큼 여러 곳에 저장. stop_event는 register_targets에 그대로
@@ -1327,6 +1555,8 @@ async def main(
         print("[안내] 저장할 대상이 선택되지 않았습니다 (모든 저장소 체크 해제됨).")
         return
     print(f"등록 대상: {store_targets_label(store_targets)}")
+    doc_meta = normalize_doc_meta(doc_meta)
+    print(f"적용 메타: {describe_doc_meta(doc_meta)}")
 
     if not PROCESS_IMAGES:
         print("이미지 처리: config.json의 process_images=n 설정으로 꺼져 있음 (텍스트만 등록)")
@@ -1360,7 +1590,9 @@ async def main(
             session = await stack.enter_async_context(ClientSession(read, write))
             await session.initialize()
             sessions.append((session, tool))
-        await register_targets(sessions, targets, progress_callback=progress_callback, stop_event=stop_event)
+        await register_targets(
+            sessions, targets, progress_callback=progress_callback, stop_event=stop_event, doc_meta=doc_meta,
+        )
 
     print("모든 작업 완료.")
     print(f"추출된 이미지는 여기 저장됨: {IMAGES_DIR}")
@@ -1375,6 +1607,7 @@ def _sanitize_filename(name: str) -> str:
 async def register_pasted_text(
     title: str, text: str, progress_callback=None,
     personal: bool = True, shared: bool = False, proposal: bool = False,
+    doc_meta: dict | None = None,
 ) -> int:
     """탐색기 파일이 아니라 GUI에 직접 붙여넣은 텍스트를 Qdrant에 등록. 등록된 청크 수 반환.
     personal/shared/proposal: 각각 개인/공용/제안서 자료 저장소 등록 여부. 여러 개가 True면
@@ -1386,6 +1619,9 @@ async def register_pasted_text(
     if not store_targets:
         print("[안내] 저장할 대상이 선택되지 않았습니다 (모든 저장소 체크 해제됨).")
         return 0
+    doc_meta = normalize_doc_meta(doc_meta)
+    print(f"적용 메타: {describe_doc_meta(doc_meta)}")
+    doc_context = text_doc_context(title, text, doc_meta)
 
     # register_text_chunks_raw -> _store_in_batches -> _report는 progress_callback을
     # (unit_index, unit_total, unit_label) 3개 인자로 직접 호출한다 (register_targets가
@@ -1412,7 +1648,7 @@ async def register_pasted_text(
             session = await stack.enter_async_context(ClientSession(read, write))
             await session.initialize()
             sessions.append((session, tool))
-        records = await register_text_chunks_raw(sessions, source, title, text, _unit_progress)
+        records = await register_text_chunks_raw(sessions, source, title, text, _unit_progress, doc_context)
 
     write_extraction_dump_raw(_sanitize_filename(title), source, records, [])
     print(f"등록 완료({store_targets_label(store_targets)}): {title} (텍스트 {len(records)}청크)")
@@ -1431,7 +1667,7 @@ async def _call_delete_tool(tool_name: str, args: dict, mcp_url: str) -> int:
             await session.initialize()
             result = await session.call_tool(tool_name, args)
 
-    if getattr(result, "isError", False):
+    if _is_tool_error(result):
         message = "\n".join(block.text for block in result.content if hasattr(block, "text")) or str(result)
         print(f"[오류] {message}")
         return 0
@@ -1440,7 +1676,7 @@ async def _call_delete_tool(tool_name: str, args: dict, mcp_url: str) -> int:
     # TextContent)로 함께 실어 보내므로, structuredContent를 우선 쓰고 없으면 content의 JSON
     # 문자열을 파싱하는 순서로 안전하게 꺼낸다.
     deleted = None
-    structured = getattr(result, "structuredContent", None)
+    structured = _structured_content(result)
     if isinstance(structured, dict):
         deleted = structured.get("deleted")
     if deleted is None:
@@ -1508,13 +1744,13 @@ async def _raw_find(tool_name: str, query: str, mcp_url: str) -> list[dict]:
             await session.initialize()
             result = await session.call_tool(tool_name, {"query": query})
 
-    if getattr(result, "isError", False):
+    if _is_tool_error(result):
         message = "\n".join(block.text for block in result.content if hasattr(block, "text")) or str(result)
         print(f"[검색 오류] {message}")
         return []
 
     raw = None
-    structured = getattr(result, "structuredContent", None)
+    structured = _structured_content(result)
     if isinstance(structured, dict):
         raw = structured.get("result")
     if raw is None:
@@ -1606,13 +1842,13 @@ async def list_mine_qdrant() -> dict:
             await session.initialize()
             result = await session.call_tool("qdrant_list_mine", {})
 
-    if getattr(result, "isError", False):
+    if _is_tool_error(result):
         message = "\n".join(block.text for block in result.content if hasattr(block, "text")) or str(result)
         print(f"[오류] {message}")
         return {"collection": None, "sources": [], "total_sources": 0}
 
     data = None
-    structured = getattr(result, "structuredContent", None)
+    structured = _structured_content(result)
     if isinstance(structured, dict) and "sources" in structured:
         data = structured
     if data is None:
@@ -1685,13 +1921,13 @@ async def delete_mine_by_metadata(metadata: dict) -> int:
             await session.initialize()
             result = await session.call_tool("qdrant_delete_mine", {"point_ids": [point_id]})
 
-    if getattr(result, "isError", False):
+    if _is_tool_error(result):
         message = "\n".join(block.text for block in result.content if hasattr(block, "text")) or str(result)
         print(f"[오류] {message}")
         return 0
 
     deleted = None
-    structured = getattr(result, "structuredContent", None)
+    structured = _structured_content(result)
     if isinstance(structured, dict):
         deleted = structured.get("deleted")
     if deleted is None:

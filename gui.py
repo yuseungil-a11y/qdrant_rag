@@ -11,6 +11,7 @@ Qdrant 문서 등록 GUI (+ wiki 문서 등록 통합)
     python gui.py
 """
 import asyncio
+import calendar
 import os
 import queue
 import sys
@@ -89,12 +90,13 @@ except Exception:
     pass  # 로그 파일 자체를 못 만들어도 앱 실행을 막을 이유는 아님
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "3.3.3"
+APP_VERSION = "3.4.0"
 
 # "도움말 > 프로그램 이력"(사용자 요청)에 보여줄 버전별 한 줄 요약 - 최신 버전이 위로
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("3.4.0", "파일등록에 \"메타정보\" 입력(입력 이력, 달력 선택 포함) 추가, 서버 저장 오류를 성공으로 처리할 수 있던 문제 방어"),
     ("3.3.3", "\"이미지 처리\" 체크박스에 필요 프로그램(Tesseract/Ollama) 설치 안내 - 툴팁과, 항상 보이는 \"ⓘ\" 버튼(복사 가능한 팝업) 추가"),
     ("3.3.2", "개인인증키 발급/재발급 성공 시 상단 키 상태를 새 키로 자동 재확인"),
     ("3.3.1", "자기업데이트가 배포판 폴더 구조 문제로 실패하지 않도록 방어 로직 추가"),
@@ -279,6 +281,140 @@ def _entry_real_value(entry: tk.Entry) -> str:
     return entry.get().strip()
 
 
+def _work_area(widget, x: int, y: int) -> tuple[int, int, int, int]:
+    """(x, y)가 속한 모니터의 작업 영역(왼, 위, 오른, 아래). Windows 외에는 주 화면 크기."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        user32 = ctypes.WinDLL("user32")  # 별도 인스턴스 - 다른 코드의 argtypes에 영향 없음
+        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        user32.MonitorFromPoint.restype = wintypes.HANDLE
+        user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
+        info = MonitorInfo()
+        info.cbSize = ctypes.sizeof(info)
+        monitor = user32.MonitorFromPoint(wintypes.POINT(x, y), 2)  # 가장 가까운 모니터
+        if user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            area = info.rcWork
+            return area.left, area.top, area.right, area.bottom
+    return 0, 0, widget.winfo_screenwidth(), widget.winfo_screenheight()
+
+
+class _CalendarPopup(tk.Toplevel):
+    """작성날짜 선택용 팝업 달력(일요일 시작). 날짜를 고르면 var에 YYYY-MM-DD를 넣고 닫는다.
+    Esc, 팝업 바깥 클릭, 다른 창으로 전환하면 값을 바꾸지 않고 닫힌다."""
+
+    def __init__(self, anchor: tk.Widget, var: tk.StringVar):
+        super().__init__(anchor)
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)  # 테두리 없는 창이 본 창 뒤에 가려지지 않게
+        self.var = var
+        value = var.get().strip()
+        self.selected = (
+            _dt.datetime.strptime(value, "%Y-%m-%d").date() if register.is_valid_doc_date(value) else None
+        )
+        shown = self.selected or _dt.date.today()
+        self.year, self.month = shown.year, shown.month
+
+        body = tk.Frame(self, relief="solid", bd=1)
+        body.pack()
+        header = tk.Frame(body)
+        header.pack(fill="x", padx=4, pady=(4, 2))
+        for text, months, side in (("«", -12, "left"), ("‹", -1, "left"), ("»", 12, "right"), ("›", 1, "right")):
+            tk.Button(header, text=text, width=2, command=lambda m=months: self.move(m)).pack(side=side)
+        self.title_label = tk.Label(header, font=(KOREAN_FONT, 10, "bold"))
+        self.title_label.pack(side="left", expand=True)
+        self.days_frame = tk.Frame(body)
+        self.days_frame.pack(padx=4)
+        footer = tk.Frame(body)
+        footer.pack(fill="x", padx=4, pady=4)
+        tk.Button(footer, text="오늘", command=lambda: self.choose(_dt.date.today().isoformat())).pack(side="left")
+        tk.Button(footer, text="비우기", command=lambda: self.choose("")).pack(side="right")
+        self._draw()
+        self._place(anchor)
+
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Button-1>", self._on_click)
+        self.bind("<FocusOut>", lambda e: self.after(100, self._close_if_unfocused))
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+        try:
+            self.wait_visibility()
+            self.grab_set()  # 앱 안의 바깥 클릭도 이 팝업으로 들어오게 함
+        except tk.TclError:
+            pass
+
+    def _place(self, anchor):
+        self.update_idletasks()
+        width, height = self.winfo_reqwidth(), self.winfo_reqheight()
+        x, y = anchor.winfo_rootx(), anchor.winfo_rooty() + anchor.winfo_height() + 2
+        left, top, right, bottom = _work_area(self, x, y)
+        if y + height > bottom:
+            y = anchor.winfo_rooty() - height - 2  # 아래에 자리가 없으면 버튼 위로
+        x = max(left, min(x, right - width))
+        y = max(top, min(y, bottom - height))
+        self.geometry(f"+{x}+{y}")
+
+    def move(self, months: int):
+        index = self.year * 12 + self.month - 1 + months
+        if 12 <= index < 10000 * 12:
+            self.year, self.month = index // 12, index % 12 + 1
+            self._draw()
+
+    def _draw(self):
+        for child in self.days_frame.winfo_children():
+            child.destroy()
+        self.title_label.config(text=f"{self.year}년 {self.month}월")
+        for column, name in enumerate("일월화수목금토"):
+            color = "#c0392b" if column == 0 else "#1f5fbf" if column == 6 else "#333333"
+            tk.Label(self.days_frame, text=name, fg=color, width=3).grid(row=0, column=column)
+        weeks = calendar.Calendar(firstweekday=6).monthdayscalendar(self.year, self.month)
+        weeks += [[0] * 7] * (6 - len(weeks))  # 달을 넘겨도 팝업 높이가 안 바뀌게 항상 6주
+        today = _dt.date.today()
+        for row, week in enumerate(weeks, start=1):
+            for column, day in enumerate(week):
+                if not day:
+                    tk.Button(self.days_frame, text="", width=3, relief="flat", state="disabled").grid(
+                        row=row, column=column)
+                    continue
+                date = _dt.date(self.year, self.month, day)
+                button = tk.Button(
+                    self.days_frame, text=str(day), width=3, relief="flat",
+                    command=lambda d=date: self.choose(d.isoformat()),
+                )
+                if date == self.selected:
+                    button.config(bg="#2d7dd2", fg="white")
+                elif date == today:
+                    button.config(relief="solid", bd=1)
+                button.grid(row=row, column=column)
+
+    def choose(self, value: str):
+        self.var.set(value)
+        self.destroy()
+
+    def _on_click(self, event):
+        inside = (0 <= event.x_root - self.winfo_rootx() < self.winfo_width()
+                  and 0 <= event.y_root - self.winfo_rooty() < self.winfo_height())
+        if not inside:
+            self.destroy()
+
+    def _close_if_unfocused(self):
+        if not self.winfo_exists():
+            return
+        try:
+            focus = self.focus_get()
+        except KeyError:  # ttk 콤보박스 목록처럼 tkinter가 모르는 위젯에 포커스가 간 경우
+            focus = None
+        if focus is None or not str(focus).startswith(str(self)):
+            self.destroy()
+
+
 class App:
     # 툴팁("ⓘ" 버튼 팝업과 공유)에 쓰는 "이미지 처리" 안내 - 한 군데만 고치면 되게 상수로 뺌.
     _IMAGE_PROCESSING_HELP_TEXT = (
@@ -457,6 +593,8 @@ class App:
             text="문서를 Qdrant 벡터DB에 등록해서 AI가 내용을 검색하고 답변에 활용할 수 있게 합니다",
             fg="#666666", anchor="w",
         ).pack(fill="x", padx=5, pady=(0, 0))
+
+        self._build_doc_meta_section(qdrant_frame, canvas)
 
         self.drop_label = tk.Label(
             qdrant_frame,
@@ -677,12 +815,158 @@ class App:
         self.msg_queue: queue.Queue[str] = queue.Queue()
         self.progress_queue: queue.Queue[dict] = queue.Queue()
         self.busy = False
+        self._confirming_doc_meta = False
         self._status_base = ""
         self._spinner_idx = 0
         self.root.after(100, self.poll_queue)
         threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
         self_update.cleanup_stale_update_files()
         threading.Thread(target=self._check_app_update_on_startup, daemon=True).start()
+
+    def _build_doc_meta_section(self, parent, canvas: tk.Canvas):
+        """등록하는 문서에 함께 저장할 메타정보 입력 영역 - 파일/폴더/드래그앤드롭/텍스트
+        붙여넣기 등록이 모두 같은 값을 쓴다."""
+        frame = tk.LabelFrame(parent, text="메타정보")
+        frame.pack(fill="x", padx=5, pady=(4, 0))
+        frame.columnconfigure(1, weight=1, uniform="meta")
+        frame.columnconfigure(3, weight=1, uniform="meta")
+
+        def on_combo_wheel(event):
+            # Combobox는 휠을 굴리면 선택값이 바뀐다 - 화면을 스크롤하다가 값이 모르게 바뀌지
+            # 않도록 기본 동작을 막고 화면 스크롤만 한다.
+            canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            return "break"
+
+        def make_combo(row, column, label, options_key, history_key, last_key):
+            tk.Label(frame, text=label).grid(row=row, column=column, sticky="w", padx=(5, 4), pady=2)
+            last = register.CONFIG.get(last_key, "")
+            var = tk.StringVar(value=last if isinstance(last, str) else "")
+            combo = ttk.Combobox(
+                frame, textvariable=var, values=register.get_dropdown_values(options_key, history_key), width=12,
+            )
+            combo.grid(row=row, column=column + 1, sticky="ew", padx=(0, 8), pady=2)
+            combo.bind("<MouseWheel>", on_combo_wheel)
+            combo.bind("<<ComboboxSelected>>", lambda e: self._remember_doc_meta_choice())
+            self._doc_meta_combos.append((combo, options_key, history_key))
+            return var
+
+        self._doc_meta_combos: list[tuple[ttk.Combobox, str | None, str]] = []
+        self.doc_type_var = make_combo(
+            0, 0, "문서유형:", "doc_type_options", "doc_type_history", "last_doc_type")
+        self.biz_type_var = make_combo(
+            0, 2, "사업유형:", "biz_type_options", "biz_type_history", "last_biz_type")
+
+        tk.Label(frame, text="작성날짜:").grid(row=1, column=0, sticky="w", padx=(5, 4), pady=2)
+        date_cell = tk.Frame(frame)
+        date_cell.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=2)
+        self.doc_date_var = tk.StringVar()
+        self._calendar_popup: _CalendarPopup | None = None
+        self.calendar_button = tk.Button(date_cell, text="📅", command=self.open_calendar, pady=0)
+        self.calendar_button.pack(side="right", padx=(3, 0))
+        tk.Entry(date_cell, textvariable=self.doc_date_var, width=10).pack(side="left", fill="x", expand=True)
+
+        tk.Label(frame, text="버전:").grid(row=1, column=2, sticky="w", padx=(5, 4), pady=2)
+        self.doc_version_var = tk.StringVar()
+        tk.Entry(frame, textvariable=self.doc_version_var, width=12).grid(
+            row=1, column=3, sticky="ew", padx=(0, 8), pady=2)
+
+        tk.Label(frame, text="태그:").grid(row=2, column=0, sticky="w", padx=(5, 4), pady=2)
+        self.doc_tags_var = tk.StringVar()
+        tags_combo = ttk.Combobox(
+            frame, textvariable=self.doc_tags_var, values=register.get_history("tags_history"), width=12)
+        tags_combo.grid(row=2, column=1, columnspan=3, sticky="ew", padx=(0, 8), pady=2)
+        tags_combo.bind("<MouseWheel>", on_combo_wheel)
+        self._doc_meta_combos.append((tags_combo, None, "tags_history"))
+        tk.Button(frame, text="비우기", command=self.clear_doc_meta).grid(
+            row=2, column=4, sticky="ew", padx=(0, 5), pady=2,
+        )
+        # 안내문과 버튼은 별도 프레임에 담아 위쪽 입력칸의 열 너비에 영향을 주지 않게 한다
+        hint_row = tk.Frame(frame)
+        hint_row.grid(row=3, column=0, columnspan=5, sticky="ew", padx=5, pady=(0, 3))
+        tk.Button(hint_row, text="입력 이력 지우기", command=self.clear_doc_meta_history).pack(side="right")
+        tk.Label(
+            hint_row, text="작성날짜: YYYY-MM-DD (비우면 파일 수정일)  ·  태그: 쉼표로 구분",
+            fg="#666666", font=(KOREAN_FONT, 8), anchor="w",
+        ).pack(side="left")
+
+    def _remember_doc_meta_choice(self):
+        register.save_last_doc_meta(self.doc_type_var.get().strip(), self.biz_type_var.get().strip())
+
+    def open_calendar(self):
+        if self._calendar_popup is not None and self._calendar_popup.winfo_exists():
+            self._calendar_popup.lift()
+            return
+        self._calendar_popup = _CalendarPopup(self.calendar_button, self.doc_date_var)
+
+    def _refresh_doc_meta_dropdowns(self):
+        for combo, options_key, history_key in self._doc_meta_combos:
+            values = (register.get_dropdown_values(options_key, history_key) if options_key
+                      else register.get_history(history_key))
+            combo.config(values=values)
+
+    def clear_doc_meta_history(self):
+        if not messagebox.askyesno(
+            "입력 이력 지우기",
+            "문서유형/사업유형/태그의 입력 이력을 모두 지울까요?\n(기본 목록은 유지됩니다)",
+        ):
+            return
+        register.clear_doc_meta_history()
+        self._refresh_doc_meta_dropdowns()
+
+    def _record_doc_meta_use(self, doc_meta: dict):
+        """실제로 등록을 시작할 때만 호출 - 마지막 선택값과 입력 이력을 저장한다."""
+        self._remember_doc_meta_choice()
+        register.record_doc_meta_history(doc_meta)
+        self._refresh_doc_meta_dropdowns()
+
+    def clear_doc_meta(self):
+        for var in (self.doc_type_var, self.biz_type_var, self.doc_date_var,
+                    self.doc_version_var, self.doc_tags_var):
+            var.set("")
+        self._remember_doc_meta_choice()
+
+    def _collect_doc_meta(self) -> dict | None:
+        """등록 시작 시점의 메타정보를 UI 스레드에서 읽는다. 작성날짜 형식이 틀렸거나
+        사용자가 확인창에서 "아니오"를 고르면 None(=등록하지 않음)."""
+        values = {
+            "doc_type": self.doc_type_var.get().strip(),
+            "biz_type": self.biz_type_var.get().strip(),
+            "doc_date": self.doc_date_var.get().strip(),
+            "doc_version": self.doc_version_var.get().strip(),
+            "tags": self.doc_tags_var.get().strip(),
+        }
+        if values["doc_date"] and not register.is_valid_doc_date(values["doc_date"]):
+            self.log(f"[알림] 작성날짜 형식이 올바르지 않아 등록하지 않았습니다: {values['doc_date']}")
+            messagebox.showwarning(
+                "작성날짜 확인",
+                "작성날짜는 YYYY-MM-DD 형식의 실제 날짜로 입력하세요 (예: 2026-11-20).\n"
+                "비워두면 파일의 마지막 수정일이 저장됩니다.",
+            )
+            return None
+        missing = [label for key, label in (("doc_type", "문서유형"), ("biz_type", "사업유형")) if not values[key]]
+        if missing and not messagebox.askyesno(
+            "메타정보 없음",
+            f"비어 있는 항목: {', '.join(missing)}\n\n"
+            "메타정보가 없으면 나중에 자료를 찾거나 분류하기 어렵습니다. 그대로 등록할까요?",
+        ):
+            return None
+        return register.normalize_doc_meta(values)
+
+    def _confirm_doc_meta(self) -> dict | None:
+        """확인창이 떠 있는 동안에도 Tk 이벤트는 계속 처리되므로, 그 사이에 들어온 두 번째
+        등록 요청이 확인창을 또 띄우거나 작업 두 개를 동시에 시작하지 않게 막는다."""
+        if self._confirming_doc_meta:
+            self.log("[알림] 다른 등록의 확인창이 열려 있어 이번 요청은 등록하지 않았습니다.")
+            return None
+        self._confirming_doc_meta = True
+        try:
+            doc_meta = self._collect_doc_meta()
+        finally:
+            self._confirming_doc_meta = False
+        if doc_meta is not None and self.busy:
+            self.log("[알림] 이미 처리 중입니다. 완료 후 다시 시도하세요.")
+            return None
+        return doc_meta
 
     # 상태 표시줄을 정적 텍스트 대신 회전 스피너 + 색상으로 표시해, 처리 중인지 대기 중인지
     # 한눈에 구분되도록 한다. self.busy가 True인 동안 150ms마다 스스로 다시 예약해서 도는
@@ -1367,7 +1651,11 @@ class App:
         self.progress_label.config(text=f"{pct}%")
 
     def on_drop(self, event):
-        self.start_registration(parse_drop_paths(event.data))
+        # 드롭 콜백 안에서 확인창을 띄우면 끌어온 쪽(탐색기)이 창을 닫을 때까지 멈추므로,
+        # 콜백을 먼저 끝내고 등록을 시작한다.
+        paths = parse_drop_paths(event.data)
+        self.root.after(50, lambda: self.start_registration(paths))
+        return event.action
 
     def browse_files(self):
         files = filedialog.askopenfilenames(title="등록할 파일 선택")
@@ -1404,6 +1692,9 @@ class App:
         if not personal and not shared and not proposal:
             self.log("[알림] 저장소를 하나 이상 체크하세요.")
             return
+        doc_meta = self._confirm_doc_meta()
+        if doc_meta is None:
+            return
         self.busy = True
         self.set_status("처리 중")
         self.progress_bar["value"] = 0
@@ -1412,13 +1703,15 @@ class App:
         self.unit_progress_label.config(text="")
         self._registration_start_time = time.time()
         self._registration_running = True
+        self._record_doc_meta_use(doc_meta)
         self._registration_stop_event.clear()
         self.stop_registration_button.config(state="normal")
         self._tick_elapsed_time()
         # tkinter 변수는 메인 스레드에서 읽고, 백그라운드 스레드에는 순수 값만 넘긴다
         process_images = self.process_images_var.get()
         threading.Thread(
-            target=self.run_registration, args=(paths, process_images, personal, shared, proposal), daemon=True
+            target=self.run_registration,
+            args=(paths, process_images, personal, shared, proposal, doc_meta), daemon=True,
         ).start()
 
     def stop_registration(self):
@@ -1457,6 +1750,7 @@ class App:
 
     def run_registration(
         self, paths: list[Path], process_images: bool, personal: bool, shared: bool, proposal: bool,
+        doc_meta: dict | None = None,
     ):
         register.PROCESS_IMAGES = process_images
         old_stdout, old_stderr = sys.stdout, sys.stderr
@@ -1469,7 +1763,7 @@ class App:
                 register.main(
                     paths, progress_callback=self.progress_queue.put,
                     personal=personal, shared=shared, proposal=proposal,
-                    stop_event=self._registration_stop_event,
+                    stop_event=self._registration_stop_event, doc_meta=doc_meta,
                 )
             )
         except Exception as e:
@@ -1515,18 +1809,24 @@ class App:
             )
             if not proceed:
                 return
+        doc_meta = self._confirm_doc_meta()
+        if doc_meta is None:
+            return
         self.busy = True
         self.set_status("처리 중")
         self.progress_bar["value"] = 0
         self.progress_label.config(text="0%")
         self.file_progress_label.config(text="파일 -/-")
         self.unit_progress_label.config(text="")
+        self._record_doc_meta_use(doc_meta)
         threading.Thread(
-            target=self.run_pasted_registration, args=(title, text, personal, shared, proposal), daemon=True
+            target=self.run_pasted_registration,
+            args=(title, text, personal, shared, proposal, doc_meta), daemon=True,
         ).start()
 
     def run_pasted_registration(
         self, title: str, text: str, personal: bool, shared: bool, proposal: bool,
+        doc_meta: dict | None = None,
     ):
         old_stdout, old_stderr = sys.stdout, sys.stderr
         writer = QueueWriter(self.msg_queue)
@@ -1536,7 +1836,7 @@ class App:
             asyncio.run(
                 register.register_pasted_text(
                     title, text, progress_callback=self.progress_queue.put,
-                    personal=personal, shared=shared, proposal=proposal,
+                    personal=personal, shared=shared, proposal=proposal, doc_meta=doc_meta,
                 )
             )
             self.root.after(0, lambda: self.paste_text.delete("1.0", "end"))
