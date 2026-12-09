@@ -1,8 +1,8 @@
 {
-  "version": "3.4.1",
+  "version": "3.4.2",
   "windows": {
-    "path": "releases/windows/utinfo_vdr-3.4.1-win.zip",
-    "sha256": "3ae7063b8adf9be8b5c6cf003d22aef40e74fa5a503a33ee27398f3601a8a105",
+    "path": "releases/windows/utinfo_vdr-3.4.2-win.zip",
+    "sha256": "d7b94263ea1e5c22143694bf5d88435c897353102d7fe29dfb6cb4e7c0a3b74c",
     "format": "zip"
   }
 }
