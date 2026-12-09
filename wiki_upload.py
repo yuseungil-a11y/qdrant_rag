@@ -56,14 +56,12 @@ def get_wiki_config() -> dict:
             register.CONFIG[key] = default
             changed = True
     if changed:
-        register.CONFIG_PATH.write_text(
-            json.dumps(register.CONFIG, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        print(f"config.json에 wiki_* 설정이 없어 기본값으로 채웠습니다: {register.CONFIG_PATH}")
+        if register.write_config_file(register.CONFIG):
+            print(f"config.json에 wiki_* 설정이 없어 기본값으로 채웠습니다: {register.CONFIG_PATH}")
     return {key: register.CONFIG[key] for key in WIKI_DEFAULT_CONFIG}
 
 
-def save_wiki_credentials(username: str, password: str, site_url: str | None = None, path: str | None = None) -> None:
+def save_wiki_credentials(username: str, password: str, site_url: str | None = None, path: str | None = None) -> bool:
     """GUI의 설정 화면에서 위키 로그인 계정/비밀번호(+주소)를 수정했을 때 호출한다.
     config.json에 저장하고, 이미 로드되어 있는 register.CONFIG도 즉시 갱신해 앱을
     재시작하지 않아도 다음 위키 업로드부터 바로 새 값으로 동작하게 한다. site_url/path는
@@ -75,9 +73,7 @@ def save_wiki_credentials(username: str, password: str, site_url: str | None = N
         register.CONFIG["wiki_site_url"] = site_url
     if path is not None:
         register.CONFIG["wiki_path"] = path
-    register.CONFIG_PATH.write_text(
-        json.dumps(register.CONFIG, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    return register.write_config_file(register.CONFIG)
 
 
 def get_wiki_site(cfg: dict | None = None) -> mwclient.Site:

@@ -3,6 +3,8 @@ __pycache__/
 build/
 dist/
 config.json
+config.json.bak-*
+config.json.tmp
 key.txt
 incoming/
 extracted_images/

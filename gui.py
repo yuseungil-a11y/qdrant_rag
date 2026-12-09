@@ -14,6 +14,7 @@ import asyncio
 import calendar
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -90,12 +91,13 @@ except Exception:
     pass  # 로그 파일 자체를 못 만들어도 앱 실행을 막을 이유는 아님
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "3.4.1"
+APP_VERSION = "3.4.2"
 
 # "도움말 > 프로그램 이력"(사용자 요청)에 보여줄 버전별 한 줄 요약 - 최신 버전이 위로
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("3.4.2", "자기업데이트 교체 실패 시 기존 프로그램을 복원·재실행하고 안내 표시, BOM이 붙은 config.json이 기본값으로 덮어써지던 문제 수정"),
     ("3.4.1", "자기업데이트가 GitHub Release에 올린 배포 파일도 받을 수 있게 변경(스트리밍 다운로드, 해시 검증 유지)"),
     ("3.4.0", "파일등록에 \"메타정보\" 입력(입력 이력, 달력 선택 포함) 추가, 서버 저장 오류를 성공으로 처리할 수 있던 문제 방어"),
     ("3.3.3", "\"이미지 처리\" 체크박스에 필요 프로그램(Tesseract/Ollama) 설치 안내 - 툴팁과, 항상 보이는 \"ⓘ\" 버튼(복사 가능한 팝업) 추가"),
@@ -821,8 +823,62 @@ class App:
         self._spinner_idx = 0
         self.root.after(100, self.poll_queue)
         threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
-        self_update.cleanup_stale_update_files()
+        update_failure = self_update.cleanup_stale_update_files()
         threading.Thread(target=self._check_app_update_on_startup, daemon=True).start()
+        if update_failure:
+            self.root.after(500, lambda: self._show_update_failure_notice(update_failure))
+        if register.CONFIG_READ_FAILED:
+            self.root.after(800, self._show_config_read_failure_notice)
+
+    def _show_update_failure_notice(self, notice: dict):
+        """이전 자동 업데이트가 폴더 교체에 실패해 배치 스크립트가 이 (기존) 프로그램을 다시
+        실행한 경우, 말없이 예전 버전이 뜨면 이유를 알 수 없으므로 안내한다."""
+        m = re.search(r"stage=([A-Za-z0-9_]+)", notice.get("detail") or "")
+        stage = m.group(1) if m else ""
+        if stage == "move_old_failed_after_30_retries":
+            reason = "설치 폴더가 다른 프로그램에서 사용 중이라 새 버전으로 교체하지 못했고, "
+            action = ("프로그램을 완전히 종료한 뒤(작업 관리자에서 utinfo_vdr.exe, mediawiki-mcp-server-windows.exe "
+                      "종료) 다시 업데이트를 시도하세요.")
+        elif stage == "move_new_failed":
+            reason = "받은 새 버전 폴더를 설치 위치로 옮기지 못해(기존 폴더는 복원함) "
+            action = ("탐색기/백신이 설치 폴더 주변을 열어 두고 있지 않은지 확인하고 프로그램을 완전히 종료한 뒤 "
+                      "다시 업데이트를 시도하세요.")
+        elif stage == "app_dir_invalid":
+            reason = "현재 설치 폴더 구성(실행 파일/_internal)이 예상과 달라 안전을 위해 자동 교체를 건너뛰고 "
+            action = "설치 폴더를 확인하거나 새 배포판을 직접 받아 설치하세요."
+        else:
+            reason = "새 버전으로 교체하지 못했고(원인 단계: %s) " % (stage or "알 수 없음")
+            action = "프로그램을 완전히 종료한 뒤 다시 업데이트를 시도하세요."
+        message = (
+            "직전 자동 업데이트에 실패했습니다. %s기존 버전(v%s)을 다시 실행했습니다.\n\n%s\n\n상세 로그: %s"
+            % (reason, APP_VERSION, action, notice["debug_log"])
+        )
+        self.log("[경고] 직전 자동 업데이트 실패 - 기존 버전을 다시 실행했습니다. 상세 로그: " + notice["debug_log"])
+        if notice.get("detail"):
+            self.log("[경고] " + notice["detail"].splitlines()[0])
+        app_logger.warning("직전 자동 업데이트 실패 안내: %s", notice)
+        messagebox.showwarning("자동 업데이트 실패", message, parent=self.root)
+
+    def _show_config_read_failure_notice(self):
+        self.log("[경고] config.json을 읽지 못해 기본값으로 실행 중입니다. 설정은 저장되지 않습니다 "
+                 "(원본은 config.json.bak-* 로 백업, 파일은 건드리지 않음).")
+        messagebox.showwarning(
+            "config.json 읽기 실패",
+            "config.json을 읽지 못해 이번 실행은 기본값으로 동작합니다.\n"
+            "원본 파일은 그대로 두었고 같은 폴더에 config.json.bak-* 로 백업했습니다.\n"
+            "JSON 문법을 고친 뒤 프로그램을 다시 실행하세요(그 전에는 설정을 저장해도 파일에 반영되지 않습니다).",
+            parent=self.root,
+        )
+
+    def _log_config_saved(self, what: str, ok: bool = True):
+        if not ok and not register.CONFIG_READ_FAILED:
+            self.log(f"[경고] {what}은(는) 이번 실행에만 적용되고 config.json에는 저장하지 못했습니다: "
+                     f"{register.CONFIG_LAST_WRITE_ERROR} (파일이 읽기 전용이거나 다른 프로그램이 잠그고 있는지 확인하세요)")
+        elif register.CONFIG_READ_FAILED:
+            self.log(f"[경고] {what}은(는) 이번 실행에만 적용되고 config.json에는 저장되지 않았습니다 "
+                     "(config.json을 읽지 못한 상태 - 원본 보호)")
+        else:
+            self.log(f"[안내] {what}을(를) 저장했습니다 (config.json)")
 
     def _build_doc_meta_section(self, parent, canvas: tk.Canvas):
         """등록하는 문서에 함께 저장할 메타정보 입력 영역 - 파일/폴더/드래그앤드롭/텍스트
@@ -1119,7 +1175,8 @@ class App:
             # console=False라 sys.stderr가 devnull로 가서 조용히 사라졌을 예외까지 잡음
             # (2026-09-06, 배치 스크립트 로그조차 안 남는 실사용 사례가 반복 보고돼 추가).
             app_logger.exception("자기업데이트 설치 실패(다운로드/압축해제/배치 준비 단계)")
-            self.root.after(0, lambda: self._show_app_update_install_result(False, str(e)))
+            err_msg = str(e)  # except 블록이 끝나면 e가 지워져 lambda에서 참조하면 NameError
+            self.root.after(0, lambda: self._show_app_update_install_result(False, err_msg))
             return
         app_logger.info("배치 스크립트 실행됨 - 이 프로세스는 곧 종료됨(정상)")
         # 배치 스크립트가 파일 교체+재실행을 맡고, 이 프로세스는 스스로 종료해야 파일 잠금이
@@ -1132,6 +1189,7 @@ class App:
             return
         self.app_update_label.config(text="⬆ 업데이트 설치 실패 (클릭해서 재시도)", fg="#c0392b")
         self.log(f"[오류] 자동 업데이트 설치 실패: {error}")
+        messagebox.showwarning("자동 업데이트 실패", f"자동 업데이트를 시작하지 못했습니다.\n\n{error}", parent=self.root)
 
     def _show_about_dialog(self):
         """상단 메뉴바 "도움말 > 프로그램 소개"(사용자 요청) - 이 프로그램이 뭘 하는
@@ -1268,8 +1326,8 @@ class App:
             if not personal:
                 messagebox.showwarning("입력 필요", "개인 저장소 URL은 비워둘 수 없습니다.", parent=win)
                 return
-            register.save_mcp_urls(personal, shared, proposal)
-            self.log("[안내] Qdrant 저장소 설정을 저장했습니다 (config.json)")
+            ok = register.save_mcp_urls(personal, shared, proposal)
+            self._log_config_saved("Qdrant 저장소 설정", ok)
             # register.save_mcp_urls()가 register.MCP_URL 등 전역값은 이미 즉시 갱신하지만,
             # 상단 "개인키/공용키/제안서키" 상태 표시줄은 시작할 때 한 번만 확인하고는 자동으로
             # 다시 확인하지 않아서, 저장 직후에는 여전히 예전 상태(또는 "미설정")로 남아있어
@@ -1330,11 +1388,11 @@ class App:
             if not site_url:
                 messagebox.showwarning("입력 필요", "위키 사이트 주소는 비워둘 수 없습니다.", parent=win)
                 return
-            wiki_upload.save_wiki_credentials(
+            ok = wiki_upload.save_wiki_credentials(
                 wiki_user_entry.get().strip(), wiki_pw_entry.get(),
                 site_url=site_url, path=wiki_path_entry.get().strip(),
             )
-            self.log("[안내] 위키 설정을 저장했습니다 (config.json)")
+            self._log_config_saved("위키 설정", ok)
 
         tk.Button(wiki_tab, text="저장", command=save_wiki_login).pack(anchor="e", padx=10, pady=(4, 10))
 
@@ -1588,7 +1646,8 @@ class App:
         try:
             mcp_config_helper.download_server_update(manifest_entry, exe_path)
         except Exception as e:
-            self.root.after(0, lambda: self._show_update_install_result(server_key, False, str(e)))
+            err_msg = str(e)  # except 블록이 끝나면 e가 지워져 lambda에서 참조하면 NameError
+            self.root.after(0, lambda: self._show_update_install_result(server_key, False, err_msg))
             return
         self.root.after(0, lambda: self._show_update_install_result(server_key, True, ""))
 
@@ -2180,8 +2239,14 @@ class App:
                         result_entry.insert(0, url)
                         result_entry.config(state="readonly")
                         copy_button.config(state="normal")
-                        register.save_mcp_urls(url, register.MCP_URL_SHARED, register.MCP_URL_PROPOSAL)
-                        status_var.set(f"{result.get('user_name', '')}님, {label} 완료 - 개인 저장소 URL이 저장되었습니다.")
+                        saved_ok = register.save_mcp_urls(url, register.MCP_URL_SHARED, register.MCP_URL_PROPOSAL)
+                        if saved_ok:
+                            saved_note = "개인 저장소 URL이 저장되었습니다."
+                        elif register.CONFIG_READ_FAILED:
+                            saved_note = "이번 실행에만 적용됩니다(config.json을 읽지 못한 상태라 파일에는 저장 안 됨)."
+                        else:
+                            saved_note = "이번 실행에만 적용됩니다(config.json 저장 실패: %s)." % register.CONFIG_LAST_WRITE_ERROR
+                        status_var.set(f"{result.get('user_name', '')}님, {label} 완료 - {saved_note}")
                         self.log(f"[개인인증키] {label} 완료 - {result.get('user_name', '')}")
                         # 사용자 요청: "키 발급이 정상적으로 완료되면 새로고침해서 접속해" -
                         # register.save_mcp_urls()가 register.MCP_URL 전역값은 즉시 갱신하지만,

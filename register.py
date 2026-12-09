@@ -57,6 +57,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
@@ -204,21 +205,98 @@ def parse_yn(value, default: bool = True) -> bool:
     return str(value).strip().lower() in ("y", "yes", "true", "1")
 
 
+# config.json을 읽지 못한 채(BOM/문법 오류/잠김 등) 기본값으로 실행 중이면 True. 이 상태에서
+# 기본값을 파일에 쓰면 사용자의 원본(서버 URL/키 등)이 사라지므로 write_config_file()이
+# 쓰기를 거부한다(3.4.2 - BOM이 붙은 config.json이 wiki_upload.get_wiki_config()의 저장으로
+# 통째로 기본값에 덮어써진 사고의 재발 방지).
+CONFIG_READ_FAILED = False
+CONFIG_LAST_WRITE_ERROR = ""  # 마지막 write_config_file 실패 사유(성공이면 빈 문자열)
+
+
+def read_config_file() -> dict:
+    """config.json을 읽어 dict로 돌려준다. 메모장 등이 붙이는 UTF-8 BOM을 허용하고, 빈
+    파일은 빈 설정으로 본다. 읽기/파싱 실패나 최상위가 객체가 아니면 예외를 던진다."""
+    text = CONFIG_PATH.read_text(encoding="utf-8-sig")
+    data = json.loads(text) if text.strip() else {}
+    if not isinstance(data, dict):
+        raise ValueError("최상위 값이 JSON 객체({...})가 아닙니다")
+    return data
+
+
+def _backup_unreadable_config() -> Path | None:
+    """읽지 못한 config.json 원본을 config.json.bak-<시각>으로 복사해 둔다(같은 내용의 백업이
+    이미 있으면 새로 만들지 않음). 실패해도 무시."""
+    try:
+        raw = CONFIG_PATH.read_bytes()
+        for old in CONFIG_PATH.parent.glob(CONFIG_PATH.name + ".bak-*"):
+            if old.read_bytes() == raw:
+                return old
+        backup = CONFIG_PATH.with_name(CONFIG_PATH.name + ".bak-" + datetime.now().strftime("%Y%m%d-%H%M%S"))
+        backup.write_bytes(raw)
+        return backup
+    except Exception as e:
+        _log.warning("config.json 백업 실패: %s", e)
+        return None
+
+
+def write_config_file(data: dict) -> bool:
+    """config.json 저장의 유일한 통로(BOM 없는 UTF-8, 임시 파일에 쓴 뒤 교체). 시작할 때
+    config.json을 읽지 못했다면 원본 보호를 위해 쓰지 않고 False를 돌려준다."""
+    if CONFIG_READ_FAILED:
+        print("[경고] config.json을 읽지 못한 상태라 원본 보호를 위해 설정을 파일에 저장하지 않았습니다 "
+              "(config.json을 고친 뒤 프로그램을 다시 실행하세요).")
+        _log.warning("config.json 읽기 실패 상태 - 저장 건너뜀")
+        return False
+    global CONFIG_LAST_WRITE_ERROR
+    CONFIG_LAST_WRITE_ERROR = ""
+    tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+    try:
+        tmp.write_bytes(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+        # 읽기 전용 속성/백신·동기화 프로그램의 일시적 잠금이면 os.replace가 PermissionError를
+        # 내므로 짧게 재시도한다. 끝내 실패하면 예외를 내지 않고 False를 돌려줘, 호출부(화면 저장
+        # 버튼, 시작 시 기본값 채우기 등)가 크래시하지 않고 사용자에게 안내한 뒤 계속하게 한다.
+        # 참고: 교체된 새 파일은 폴더의 기본 ACL을 물려받고 숨김/읽기전용 속성은 유지되지 않는다
+        # (원본에 별도 ACL을 걸어 둔 경우 교체 후 사라질 수 있음 - 문서화된 제한).
+        last_err = None
+        for _ in range(5):
+            try:
+                os.replace(tmp, CONFIG_PATH)
+                return True
+            except PermissionError as e:
+                last_err = e
+                time.sleep(0.2)
+        raise last_err
+    except Exception as e:
+        CONFIG_LAST_WRITE_ERROR = str(e)
+        _log.warning("config.json 저장 실패: %s", e)
+        print(f"[경고] config.json을 저장하지 못했습니다(이번 실행에만 적용): {e}")
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False
+
+
 def load_config() -> dict:
+    global CONFIG_READ_FAILED
     if CONFIG_PATH.exists():
         try:
-            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            data = read_config_file()
         except Exception as e:
-            print(f"config.json 읽기 실패, 기본값 사용: {e}")
+            CONFIG_READ_FAILED = True
+            backup = _backup_unreadable_config()
+            print(f"[경고] config.json을 읽지 못해 이번 실행은 기본값으로 동작합니다(파일은 건드리지 않음): {e}"
+                  + (f" / 원본 백업: {backup}" if backup else ""))
+            _log.warning("config.json 읽기 실패: %s (백업: %s)", e, backup)
             data = {}
     else:
         data = {}
-        CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_config_file(DEFAULT_CONFIG)
         print(f"config.json이 없어 기본값으로 생성했습니다: {CONFIG_PATH}")
     return {**DEFAULT_CONFIG, **data}
 
 
-def save_mcp_urls(mcp_url: str, mcp_url_shared: str, mcp_url_proposal: str = "") -> None:
+def save_mcp_urls(mcp_url: str, mcp_url_shared: str, mcp_url_proposal: str = "") -> bool:
     """GUI의 설정 화면에서 개인/공용/제안서 자료 MCP 서버 URL을 수정했을 때 호출한다.
     config.json에 저장하고, 이미 로드되어 있는 MCP_URL/MCP_URL_SHARED/MCP_URL_PROPOSAL
     전역값도 즉시 갱신해 앱을 재시작하지 않아도 다음 등록/검색/삭제부터 바로 새 URL을 쓰게 한다."""
@@ -226,10 +304,11 @@ def save_mcp_urls(mcp_url: str, mcp_url_shared: str, mcp_url_proposal: str = "")
     CONFIG["mcp_url"] = mcp_url
     CONFIG["mcp_url_shared"] = mcp_url_shared
     CONFIG["mcp_url_proposal"] = mcp_url_proposal
-    CONFIG_PATH.write_text(json.dumps(CONFIG, ensure_ascii=False, indent=2), encoding="utf-8")
+    ok = write_config_file(CONFIG)
     MCP_URL = mcp_url
     MCP_URL_SHARED = mcp_url_shared
     MCP_URL_PROPOSAL = mcp_url_proposal
+    return ok  # False면 파일 저장은 안 됐지만(읽기 실패 보호/쓰기 실패) 이번 실행에는 적용됨
 
 
 def get_option_list(key: str) -> list[str]:
@@ -249,11 +328,11 @@ def _update_config_values(values: dict) -> None:
     읽어 해당 키만 갱신한다. 실패해도 등록에는 영향 없음."""
     CONFIG.update(values)
     try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        data = read_config_file()
         if all(key in data and data[key] == value for key, value in values.items()):
             return
         data.update(values)
-        CONFIG_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_config_file(data)
     except Exception as e:
         _log.warning("메타정보 입력값 저장 실패: %s", e)
 
