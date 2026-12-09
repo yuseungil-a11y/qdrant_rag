@@ -174,6 +174,13 @@ py -m PyInstaller register.spec        # CLI (참고용, 미사용)
 py -m PyInstaller qdrant_register_gui.spec   # GUI
 ```
 
+## 배포 / 자기업데이트
+
+- Windows exe는 시작할 때와 실행 중 주기적으로 `releases/manifest.json`(저장소 `main`)을 읽어 새 버전이 있으면 상단에 표시하고, 클릭하면 zip을 받아 설치 폴더를 통째로 교체함(`self_update.py`, `config.json` 등 사용자 파일은 보존).
+- `manifest.json`의 `windows.path`는 두 형식을 지원: 저장소 상대경로(`releases/windows/...zip`), 또는 GitHub Release 첨부파일 전체 URL(`https://github.com/yuseungil-a11y/qdrant_rag/releases/...` - 호스트·경로를 정확히 비교하고 `..` 등 경로 우회는 거부). 두 방식 모두 `sha256`이 필수이고 다운로드는 스트리밍이며 받은 파일의 `sha256`을 검증함. 실제 신뢰 경계는 저장소 `main`의 `manifest.json` 무결성과 TLS임.
+- 3.4.0 이하 구버전은 상대경로만 이해하므로, 모든 사용자가 3.4.1 이상으로 올라온 것이 확인될 때까지는 manifest를 상대경로(저장소에 zip 커밋) 방식으로만 게시하고 그 이후부터 Release URL로 전환함. 게시 절차와 보관 개수(최근 3개) 규칙은 `CLAUDE.md` 참고.
+- 빌드: `requirements-build.txt`의 고정 버전으로 새 가상환경을 만들어 `pyinstaller qdrant_register_gui.spec`.
+
 ## 이번 개발 과정에서 고친 주요 버그
 
 - 설치된 `mcp` 2.0.0에서 `streamablehttp_client` 함수명/반환값 개수가 바뀐 것 (구버전 API 기준 코드가 깨져 있었음)

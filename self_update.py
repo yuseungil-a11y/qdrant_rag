@@ -25,6 +25,9 @@ mcp_config_helper.py의 MediaWiki MCP 서버 업데이트와 같은 방식(이 g
 """
 import hashlib
 import logging
+import os
+import posixpath
+import re
 import shutil
 import subprocess
 import sys
@@ -32,6 +35,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
@@ -44,12 +48,115 @@ log = logging.getLogger(__name__)
 APP_MANIFEST_URL = "https://raw.githubusercontent.com/yuseungil-a11y/qdrant_rag/main/releases/manifest.json"
 RAW_BASE_URL = "https://raw.githubusercontent.com/yuseungil-a11y/qdrant_rag/main/"
 
+# 3.4.1부터 배포 zip은 저장소 파일이 아니라 GitHub Release 첨부파일로 올릴 수 있다 - 이 경우
+# manifest.windows.path가 https://github.com/.../releases/download/... 전체 URL이다(그 다운로드는
+# GitHub CDN으로 302 리디렉션됨). 전체 URL은 아래 (scheme, 호스트, 포트, 경로 접두사)와 정확히
+# 일치하는 것만 허용한다(resolve_download_url). 실제 신뢰 경계는 저장소 main의 manifest.json
+# 무결성과 TLS이고, 이 검사는 그 manifest가 가리킬 수 있는 곳을 이 저장소의 Release로 좁히고
+# 경로 우회(../ 등)로 다른 저장소의 파일을 받는 일을 막는 용도다.
+ALLOWED_RELEASE = ("https", "github.com", None, "/yuseungil-a11y/qdrant_rag/releases/")
+DOWNLOAD_TIMEOUT = (10, 60)  # (연결, 청크 사이 읽기) 초 - 파일 전체 시간 제한이 아니라 큰 파일도 안전
+DOWNLOAD_LOG_STEP = 10 * 1024 * 1024
+
 
 def _version_tuple(v: str) -> tuple[int, ...]:
     try:
         return tuple(int(p) for p in v.strip().split("."))
     except ValueError:
         return (0,)
+
+
+_BAD_URL_CHARS = re.compile(r"[\x00-\x20\x7f-\uffff\\%?#@]")  # 제어문자/공백/비ASCII/백슬래시/퍼센트 인코딩/쿼리/프래그먼트/userinfo
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _check_path_segments(path: str, what: str) -> None:
+    if _BAD_URL_CHARS.search(path):
+        raise RuntimeError(f"허용되지 않은 문자가 들어 있는 {what}입니다: {path!r}")
+    if any(seg in ("", ".", "..") for seg in path.strip("/").split("/")) or posixpath.normpath(path) != path.rstrip("/"):
+        raise RuntimeError(f"허용되지 않은 경로 형식의 {what}입니다: {path!r}")
+
+
+def resolve_download_url(path: str, raw_base_url: str | None = None, allowed_release=None) -> str:
+    """manifest.windows.path -> 검증을 마친 최종 다운로드 URL(실제 요청에 쓰는 문자열은 항상
+    이 반환값 그대로). http(s)://로 시작하면 전체 URL로 보고 scheme/호스트/포트/경로 접두사를
+    정확히 비교하며(userinfo 불가, 경로의 '.', '..', 인코딩된 점, 백슬래시, 제어문자 거부),
+    아니면 저장소 안의 상대경로로 보고 '..'/선행 '/'/'\\'/'%'/':' 등을 거부한다."""
+    if not isinstance(path, str) or not path:
+        raise RuntimeError("manifest.json의 path가 비어 있습니다")
+    # urlsplit은 탭/개행을 조용히 지우므로(WHATWG 규칙), 파싱 전에 원본 문자열 전체를 검사한다
+    if _BAD_URL_CHARS.search(path.replace("?", "").replace("#", "").replace("@", "").replace("%", "")):
+        raise RuntimeError(f"허용되지 않은 문자가 들어 있는 경로입니다: {path!r}")
+    if path.lower().startswith(("http://", "https://")):
+        scheme, host, port, prefix = ALLOWED_RELEASE if allowed_release is None else allowed_release
+        parts = urlsplit(path)
+        try:
+            actual_port = parts.port
+        except ValueError:
+            raise RuntimeError(f"허용되지 않은 다운로드 주소입니다: {path}")
+        if (parts.scheme != scheme or parts.hostname != host or actual_port != port
+                or parts.username is not None or parts.password is not None
+                or parts.query or parts.fragment or "@" in parts.netloc):
+            raise RuntimeError(f"허용되지 않은 다운로드 주소입니다: {path}")
+        _check_path_segments(parts.path, "다운로드 주소")
+        if not parts.path.startswith(prefix) or not posixpath.normpath(parts.path).startswith(prefix.rstrip("/") + "/"):
+            raise RuntimeError(f"허용되지 않은 다운로드 주소입니다: {path}")
+        authority = host if port is None else f"{host}:{port}"
+        return f"{scheme}://{authority}{parts.path}"
+    if ":" in path or path.startswith("/"):
+        raise RuntimeError(f"허용되지 않은 상대경로입니다: {path!r}")
+    _check_path_segments(path, "상대경로")
+    return (RAW_BASE_URL if raw_base_url is None else raw_base_url) + path
+
+
+def normalize_sha256(value) -> str:
+    """manifest의 sha256 -> 소문자 64자리 16진수. 없거나 형식이 틀리면 거부(항상 필수)."""
+    text = str(value or "").strip().lower()
+    if not _SHA256_RE.fullmatch(text):
+        raise RuntimeError("manifest.json의 sha256이 없거나 형식이 올바르지 않아 업데이트를 받을 수 없습니다")
+    return text
+
+
+def download_verified(url: str, dest: Path, expected_hash: str) -> str:
+    """resolve_download_url()이 돌려준 url을 스트리밍으로 dest에 저장하면서 sha256을 계산하고,
+    기대값과 다르면 파일을 지우고 예외를 던진다. 리디렉션(GitHub Release -> CDN)은 따라가되,
+    https로 시작한 요청이 http로 내려가는 것은 막는다. 반환: 실제 sha256."""
+    expected_hash = normalize_sha256(expected_hash)
+    digest = hashlib.sha256()
+    size = 0
+    next_log = DOWNLOAD_LOG_STEP
+    try:
+        with requests.get(url, stream=True, timeout=DOWNLOAD_TIMEOUT, allow_redirects=True) as resp:
+            resp.raise_for_status()
+            if url.startswith("https://") and any(
+                not r.url.startswith("https://") for r in [*resp.history, resp]
+            ):
+                raise RuntimeError("다운로드가 https가 아닌 주소로 넘어가 중단했습니다")
+            with open(dest, "wb") as f:
+                for chunk in resp.iter_content(chunk_size=1024 * 256):
+                    f.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+                    if size >= next_log:
+                        log.info("다운로드 중: %d MB", size // (1024 * 1024))
+                        next_log += DOWNLOAD_LOG_STEP
+        log.info("다운로드 완료: %d bytes", size)
+        actual = digest.hexdigest()
+        if actual != expected_hash:
+            raise RuntimeError("다운로드한 파일의 해시가 일치하지 않습니다 (받은 파일이 손상되었을 수 있음)")
+        log.info("해시 검증 통과: %s", actual)
+        return actual
+    except BaseException:
+        Path(dest).unlink(missing_ok=True)
+        raise
+
+
+def fetch_update_zip(manifest_entry: dict, dest: Path, raw_base_url: str | None = None, allowed_release=None) -> str:
+    """manifest 항목 하나로 검증->다운로드->해시 확인을 한 번에 수행(검증한 URL 그대로 요청)."""
+    url = resolve_download_url(manifest_entry.get("path"), raw_base_url, allowed_release)
+    expected = normalize_sha256(manifest_entry.get("sha256"))
+    log.info("다운로드 시작: %s", url)
+    return download_verified(url, dest, expected)
 
 
 def _app_dir() -> Path:
@@ -125,19 +232,19 @@ def download_and_apply_app_update(manifest_entry: dict) -> None:
     if not (sys.platform == "win32" and getattr(sys, "frozen", False)):
         raise RuntimeError("자기 업데이트는 Windows exe 실행 시에만 지원됩니다.")
 
-    url = RAW_BASE_URL + manifest_entry["path"]
-    log.info("다운로드 시작: %s", url)
-    resp = requests.get(url, timeout=180)
-    resp.raise_for_status()
-    data = resp.content
-    log.info("다운로드 완료: %d bytes", len(data))
+    # 고유한 임시 파일 - 같은 이름의 파일을 미리 만들어 둔 다른 프로세스가 내용을 바꿔치기해도
+    # 검증하지 않은 바이트를 풀지 않도록, 검증한 바로 그 파일에서만 압축을 푼다.
+    fd, zip_name = tempfile.mkstemp(prefix=f"{_app_dir().name}_update_", suffix=".zip")
+    os.close(fd)
+    zip_path = Path(zip_name)
+    try:
+        fetch_update_zip(manifest_entry, zip_path)
+        _install_from_zip(zip_path)
+    finally:
+        zip_path.unlink(missing_ok=True)
 
-    expected_hash = manifest_entry.get("sha256")
-    actual_hash = hashlib.sha256(data).hexdigest()
-    if expected_hash and actual_hash != expected_hash:
-        raise RuntimeError("다운로드한 파일의 해시가 일치하지 않습니다 (받은 파일이 손상되었을 수 있음)")
-    log.info("해시 검증 통과: %s", actual_hash)
 
+def _install_from_zip(zip_path: Path) -> None:
     app_dir = _app_dir()
     exe_name = Path(sys.executable).name
     new_dir = app_dir.with_name(app_dir.name + "_new")
@@ -146,11 +253,8 @@ def download_and_apply_app_update(manifest_entry: dict) -> None:
     if new_dir.exists():
         shutil.rmtree(new_dir, ignore_errors=True)
 
-    zip_path = Path(tempfile.gettempdir()) / f"{app_dir.name}_update.zip"
-    zip_path.write_bytes(data)
     with zipfile.ZipFile(zip_path) as zf:
         zf.extractall(new_dir)
-    zip_path.unlink(missing_ok=True)
     log.info("압축 해제 완료: %s", new_dir)
 
     # 정상 배포판은 exe 본체+_internal이 압축 루트에 바로 있어야 하는데, 게시 과정에서
