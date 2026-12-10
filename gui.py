@@ -91,12 +91,13 @@ except Exception:
     pass  # 로그 파일 자체를 못 만들어도 앱 실행을 막을 이유는 아님
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.0.1"
+APP_VERSION = "4.0.2"
 
 # "도움말 > 프로그램 이력"(사용자 요청)에 보여줄 버전별 한 줄 요약 - 최신 버전이 위로
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.0.2", "상단 키 상태 문구가 길면 새 버전 표시가 화면에서 사라져 업데이트를 시작할 수 없던 문제 수정(업데이트 표시를 둘째 줄로 옮기고, 키 상태는 짧게 표시·전체 사유는 툴팁), 도움말 > 업데이트 확인/설치 메뉴 추가, 화면·로그에 보이는 오류 문구의 키 값 가림, 개인인증키 창의 긴 실패 사유로 버튼이 잘리던 문제 수정"),
     ("4.0.1", "개인인증키 창에서 이미 발급된 사용자가 \"발급\"을 누르면 그룹웨어 인증 후 기존 개인 저장소 URL을 표시·복사하고 설정에 자동 저장(서버 4.14.1 이상 필요, 구서버는 기존 안내 유지), 키 비활성(key_inactive) 안내 추가 - 4.0.0 폴더형 사용자가 설치형으로 전환되는 첫 버전"),
     ("4.0.0", "Windows 설치 프로그램 방식으로 전환 - 자동 업데이트가 서명 확인된 설치 파일을 받아 실행(폴더형 4.0.0은 v4.0.1 이후 버전이 게시되면 그 업데이트 때 설치형으로 자동 전환, 설정 유지)"),
     ("3.4.2", "자기업데이트 교체 실패 시 기존 프로그램을 복원·재실행하고 안내 표시, BOM이 붙은 config.json이 기본값으로 덮어써지던 문제 수정"),
@@ -221,6 +222,12 @@ class _Tooltip:
 
 def _add_tooltip(widget, text: str) -> None:
     _Tooltip(widget, text)
+
+
+def _shorten_text(text, limit: int) -> str:
+    """화면 문구가 너무 길어 창 배치를 망가뜨리지 않게 limit자에서 말줄임(4.0.2, QA m3)."""
+    text = "" if text is None else str(text)
+    return text if len(text) <= limit else text[: max(limit - 1, 0)] + "…"
 
 
 def parse_drop_paths(data: str) -> list[Path]:
@@ -448,6 +455,10 @@ class App:
         help_menu = tk.Menu(menu_bar, tearoff=0)
         help_menu.add_command(label="프로그램 소개", command=self._show_about_dialog)
         help_menu.add_command(label="프로그램 이력", command=self._show_version_history_dialog)
+        # 4.0.2: 상단 업데이트 표시를 못 찾거나 안 보일 때의 대체 진입 경로(사용자 보고 - 키 상태
+        # 문구가 길어 업데이트 표시가 화면 밖으로 밀려 업데이트를 시작할 방법이 없었음).
+        help_menu.add_separator()
+        help_menu.add_command(label="업데이트 확인/설치", command=self._on_menu_check_app_update)
         menu_bar.add_cascade(label="도움말", menu=help_menu)
         root.config(menu=menu_bar)
 
@@ -483,31 +494,42 @@ class App:
         self.shared_key_status_label = tk.Label(
             version_bar, text="공용키: 확인 중...", fg="#888888", font=(KOREAN_FONT, 8),
         )
-        self.shared_key_status_label.pack(side="left", padx=(12, 0))
+        self.shared_key_status_label.pack(side="left", padx=(8, 0))
         self.proposal_key_status_label = tk.Label(
             version_bar, text="전략기획실키: 확인 중...", fg="#888888", font=(KOREAN_FONT, 8),
         )
-        self.proposal_key_status_label.pack(side="left", padx=(12, 0))
-
-        # 명시적 사용자 요청: "업데이트 확인 버튼을 메인UI에 표기하고 실행할때 자동으로
-        # 버전체크해서 버전이 다르면 애니메이션으로 표기해줘" - qdrant_register_gui.exe
-        # 자기 자신의 버전 대상(명시적으로 재확인함: "qdrant_register_gui.exe를 원한거야").
-        # Windows exe로 실행 중일 때만 의미 있음(self_update.py 참고) - 소스 실행/다른 OS는
-        # 조용히 아무것도 표시하지 않는다. 클릭하면 업데이트 확인 결과에 따라 설치를 시작한다.
-        self.app_update_label = tk.Label(
-            version_bar, text="", font=(KOREAN_FONT, 8), cursor="hand2",
-        )
-        self.app_update_label.pack(side="left", padx=(12, 0))
-        self.app_update_label.bind("<Button-1>", lambda e: self._on_click_app_update_label())
-        self._app_update_blinking = False
-        self._app_update_blink_idx = 0
-        self._app_update_manifest_entry = None
+        self.proposal_key_status_label.pack(side="left", padx=(8, 0))
+        # 4.0.2: 라벨에는 짧은 문구만 두고 전체 사유는 마우스오버 툴팁으로(키·URL은 가린 상태).
+        self._key_status_tooltips = {
+            "개인": _Tooltip(self.personal_key_status_label, ""),
+            "공용": _Tooltip(self.shared_key_status_label, ""),
+            "전략기획실": _Tooltip(self.proposal_key_status_label, ""),
+        }
 
         # 사용자 요청: "UI 상단에 등록된 자료 총 처리 시간 표시해줘" - 등록 중엔 1초마다
         # 갱신되며 실시간으로 올라가고, 끝나면 그 시점 값에 멈춘 채로(다음 등록 시작 전까지)
         # 남아있는다. version_bar가 이미 복잡해서 따로 한 줄 둠.
         timing_bar = tk.Frame(root)
         timing_bar.pack(side="top", fill="x", padx=10, pady=(2, 0))
+
+        # 명시적 사용자 요청: "업데이트 확인 버튼을 메인UI에 표기하고 실행할때 자동으로
+        # 버전체크해서 버전이 다르면 애니메이션으로 표기해줘" - qdrant_register_gui.exe
+        # 자기 자신의 버전 대상(명시적으로 재확인함: "qdrant_register_gui.exe를 원한거야").
+        # Windows exe로 실행 중일 때만 의미 있음(self_update.py 참고) - 소스 실행/다른 OS는
+        # 조용히 아무것도 표시하지 않는다. 클릭하면 업데이트 확인 결과에 따라 설치를 시작한다.
+        # 4.0.2(사용자 보고): 예전엔 버전 표시줄 맨 끝(키 상태 라벨 다음)에 pack돼, 키 상태 문구가
+        # 길면 공간이 없어 화면에서 사라졌다(tk pack은 먼저 pack된 위젯이 공간을 먼저 차지함).
+        # 그래서 둘째 줄(처리 시간 줄)로 옮기고 그 줄에서 가장 먼저 pack해 최소 창 폭에서도 보이게 한다.
+        # 화살표는 "⬆"(U+2B06)이 기본 한글 글꼴에 없어 네모로 보여서 "▲"로 바꿨다.
+        self.app_update_label = tk.Label(
+            timing_bar, text="", font=(KOREAN_FONT, 9, "bold"), cursor="hand2",
+        )
+        self.app_update_label.pack(side="right")
+        self.app_update_label.bind("<Button-1>", lambda e: self._on_click_app_update_label())
+        self._app_update_blinking = False
+        self._app_update_blink_idx = 0
+        self._app_update_manifest_entry = None
+
         self.elapsed_time_label = tk.Label(timing_bar, text="", fg="#888888", font=(KOREAN_FONT, 8))
         self.elapsed_time_label.pack(side="left")
         self._registration_running = False
@@ -1126,7 +1148,8 @@ class App:
         else:
             self.root.after(
                 0,
-                lambda: self.shared_key_status_label.config(text="공용키: 미설정", fg="#888888"),
+                lambda: self._set_key_status("공용", self.shared_key_status_label, "공용키: 미설정", "#888888",
+                                             "공용 저장소 URL이 설정되지 않았습니다(필수 아님, 설정에서 입력)."),
             )
         if register.MCP_URL_PROPOSAL:
             self._check_one_key_status(
@@ -1135,21 +1158,34 @@ class App:
         else:
             self.root.after(
                 0,
-                lambda: self.proposal_key_status_label.config(text="전략기획실키: 미설정", fg="#888888"),
+                lambda: self._set_key_status("전략기획실", self.proposal_key_status_label, "전략기획실키: 미설정",
+                                             "#888888", "전략기획실 저장소 URL이 설정되지 않았습니다(필수 아님, 설정에서 입력)."),
             )
+
+    def _set_key_status(self, label: str, status_widget: tk.Label, text: str, fg: str, tooltip: str):
+        """상단 키 상태 라벨 갱신(메인 스레드에서 호출). 라벨에는 짧은 문구만, 전체 사유는 툴팁으로."""
+        status_widget.config(text=text, fg=fg)
+        tip = getattr(self, "_key_status_tooltips", {}).get(label)
+        if tip is not None:
+            tip.text = register.mask_secrets(tooltip)
 
     def _check_one_key_status(self, label: str, mcp_url: str, status_widget: tk.Label):
         result = register.check_key_status(mcp_url)
         if result["ok"]:
             self.log(f"[안내] {label} 저장소 키 인증 확인됨")
             self.root.after(
-                0, lambda: status_widget.config(text=f"{label}키: ✓ 정상", fg="#2e7d32"),
+                0, lambda: self._set_key_status(label, status_widget, f"{label}키: ✓ 정상", "#2e7d32",
+                                                f"{label} 저장소 키 인증 정상"),
             )
         else:
-            reason = result["reason"]
+            # 4.0.2: 라벨에는 짧은 문구(short), 전체 사유는 툴팁·진행 로그로. 사유는 key= 값을 가린 뒤 표시
+            # (requests 예외 메시지에 요청 URL이 그대로 들어가 키가 화면에 보이던 문제, QA m2).
+            reason = register.mask_secrets(result.get("reason") or "알 수 없는 오류")
+            short = result.get("short") or "인증 실패"
             self.log(f"[경고] {label} 저장소 키 인증 실패: {reason}")
             self.root.after(
-                0, lambda: status_widget.config(text=f"{label}키: ✗ {reason}", fg="#c0392b"),
+                0, lambda: self._set_key_status(label, status_widget, f"{label}키: ✗ {short}", "#c0392b",
+                                                f"{label} 저장소 키 인증 실패: {reason}"),
             )
 
     _APP_UPDATE_POLL_INTERVAL_MS = 60_000  # 실행 중에도 1분마다 새 버전 여부를 다시 확인(사용자 요청)
@@ -1201,12 +1237,13 @@ class App:
         self._app_update_last_blocked = None
         if result["update_available"]:
             if result.get("method") == "installer" and (result.get("installer") or {}).get("mode") == "convert":
-                text = f"⬆ 새 버전 있음 (v{result['latest_version']}, 클릭하면 설치형으로 전환·업데이트)"
+                text = f"▲ 새 버전 있음 (v{result['latest_version']}, 클릭하면 설치형으로 전환·업데이트)"
             else:
-                text = f"⬆ 새 버전 있음 (v{result['latest_version']}, 클릭해서 업데이트)"
+                text = f"▲ 새 버전 있음 (v{result['latest_version']}, 클릭해서 업데이트)"
             self.app_update_label.config(text=text)
             self._start_app_update_blink(True)
-            self.log(f"[안내] 새 버전이 있습니다: v{result['latest_version']}")
+            self.log(f"[안내] 새 버전이 있습니다: v{result['latest_version']} "
+                     "(상단 표시 또는 도움말 > 업데이트 확인/설치)")
         else:
             self._start_app_update_blink(False)
             self.app_update_label.config(text="", fg="#888888")
@@ -1263,6 +1300,55 @@ class App:
         self.app_update_label.config(text="다운로드 중...", fg="#888888")
         threading.Thread(target=self._run_app_update_install, daemon=True).start()
 
+    def _on_menu_check_app_update(self):
+        """도움말 > 업데이트 확인/설치(4.0.2) - 상단 업데이트 표시의 대체 진입 경로. 지금 바로 새 버전을
+        다시 확인하고, 새 버전이 있으면 상단 표시 클릭과 같은 흐름(_on_click_app_update_label)으로
+        설치를 묻고, 없으면 "최신 버전입니다", 자동 업데이트가 막혀 있으면 그 사유를 보여준다."""
+        if getattr(self, "_app_update_in_progress", False):
+            messagebox.showinfo("업데이트 확인/설치", "업데이트 설치가 이미 진행 중입니다.", parent=self.root)
+            return
+        if getattr(self, "_app_update_menu_checking", False):
+            return  # 확인 중 메뉴를 또 누름 - 결과가 곧 표시됨
+        self._app_update_menu_checking = True
+        self.log("[안내] 업데이트 확인 중...")
+
+        def worker():
+            try:
+                result = self_update.check_for_app_update(APP_VERSION)
+            except Exception as e:
+                app_logger.exception("메뉴 업데이트 확인 중 예외 발생")
+                result = {"ok": False, "update_available": False, "manifest_entry": None,
+                          "message": f"업데이트 정보 확인 실패: {register.mask_secrets(e)}"}
+            self.root.after(0, lambda: self._show_menu_app_update_result(result))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_menu_app_update_result(self, result: dict):
+        self._app_update_menu_checking = False
+        if getattr(self, "_app_update_in_progress", False):
+            messagebox.showinfo("업데이트 확인/설치", "업데이트 설치가 이미 진행 중입니다.", parent=self.root)
+            return
+        self._show_app_update_indicator(result)  # 상단 표시·저장된 결과도 함께 최신으로
+        if result.get("ok") and result.get("blocked"):
+            messagebox.showwarning("자동 업데이트 중단", result["blocked"], parent=self.root)
+        elif not result.get("ok"):
+            messagebox.showinfo(
+                "업데이트 확인/설치",
+                "업데이트를 확인하지 못했습니다.\n\n%s" % register.mask_secrets(result.get("message") or "알 수 없는 이유"),
+                parent=self.root,
+            )
+        elif result.get("update_available"):
+            if self.busy:
+                messagebox.showinfo(
+                    "업데이트 확인/설치",
+                    f"새 버전(v{result.get('latest_version')})이 있지만 다른 작업이 진행 중입니다.\n"
+                    "작업이 끝난 뒤 다시 시도하세요.", parent=self.root,
+                )
+                return
+            self._on_click_app_update_label()
+        else:
+            messagebox.showinfo("업데이트 확인/설치", f"최신 버전입니다 (v{APP_VERSION}).", parent=self.root)
+
     def _run_app_update_install(self):
         plan = getattr(self, "_app_update_plan", None) or {}
         app_logger.info("자기업데이트 설치 시작: method=%s, manifest_entry=%s", plan.get("method"), plan.get("manifest_entry"))
@@ -1292,7 +1378,7 @@ class App:
         self._app_update_in_progress = False
         if success:
             return
-        self.app_update_label.config(text="⬆ 업데이트 설치 실패 (클릭해서 재시도)", fg="#c0392b")
+        self.app_update_label.config(text="▲ 업데이트 설치 실패 (클릭해서 재시도)", fg="#c0392b")
         self.log(f"[오류] 자동 업데이트 설치 실패: {error}")
         messagebox.showwarning("자동 업데이트 실패", f"자동 업데이트를 시작하지 못했습니다.\n\n{error}", parent=self.root)
 
@@ -1782,7 +1868,9 @@ class App:
             try:
                 while True:
                     line = self.msg_queue.get_nowait()
-                    self.listbox.insert("end", line)
+                    # 4.0.2(QA m2): self.log()와 stdout(QueueWriter) 어느 쪽으로 들어온 문구든 화면에 넣기 직전에
+                    # key= 값을 가린다(예외 메시지·URL에 키가 섞여 들어오는 경로를 한 곳에서 막음).
+                    self.listbox.insert("end", register.mask_secrets(line))
                     self.listbox.see("end")
             except queue.Empty:
                 pass
@@ -2259,7 +2347,20 @@ class App:
         win = tk.Toplevel(self.root)
         win.title("개인인증키 발급/재발급")
         win.geometry("460x320")
-        win.resizable(False, False)
+        # 4.0.2(QA m3): 저장 실패 사유 등 상태 문구가 길면 고정 크기 창에서 아래 버튼이 잘렸다 -
+        # 문구는 말줄임(_shorten_text)하고, 창 크기 조절을 허용하며, 필요하면 높이를 자동으로 늘린다.
+        win.resizable(True, True)
+        win.minsize(460, 320)
+
+        def fit_height():
+            win.update_idletasks()
+            need = win.winfo_reqheight()
+            if win.winfo_height() < need:
+                win.geometry(f"{win.winfo_width()}x{need}")
+
+        def set_status(text: str):
+            status_var.set(_shorten_text(register.mask_secrets(text), 220))
+            fit_height()
 
         tk.Label(
             win, text="그룹웨어 ID/PW를 입력하세요", font=(KOREAN_FONT, 10, "bold"),
@@ -2323,12 +2424,12 @@ class App:
             empl_id = id_entry.get().strip()
             password = pw_entry.get()
             if not empl_id or not password:
-                status_var.set("ID와 비밀번호를 모두 입력하세요.")
+                set_status("ID와 비밀번호를 모두 입력하세요.")
                 return
             issue_button.config(state="disabled")
             regen_button.config(state="disabled")
             copy_button.config(state="disabled")
-            status_var.set(f"{label} 처리 중...")
+            set_status(f"{label} 처리 중...")
 
             def worker():
                 try:
@@ -2353,7 +2454,12 @@ class App:
                     elif register.CONFIG_READ_FAILED:
                         fail_note = "config.json을 읽지 못한 상태라 파일에는 저장 안 됨"
                     else:
-                        fail_note = "config.json 저장 실패: %s" % register.CONFIG_LAST_WRITE_ERROR
+                        # 4.0.2(QA m3): 저장 실패 사유(OS 오류 문구, 경로 포함)가 길면 창 버튼이 잘렸다 -
+                        # 화면에는 줄여서 보여주고 전체 사유는 app.log에만 남긴다.
+                        app_logger.warning("개인인증키 URL 설정 저장 실패: %s",
+                                           register.mask_secrets(register.CONFIG_LAST_WRITE_ERROR))
+                        fail_note = "config.json 저장 실패: %s" % _shorten_text(
+                            register.mask_secrets(register.CONFIG_LAST_WRITE_ERROR), 80)
                     # 사용자 요청: "키 발급이 정상적으로 완료되면 새로고침해서 접속해" -
                     # register.save_mcp_urls()가 register.MCP_URL 전역값은 즉시 갱신하지만,
                     # 상단 "개인키" 상태 표시줄은 시작할 때 한 번만 확인하고는 자동으로 다시
@@ -2374,12 +2480,12 @@ class App:
                         user_name = result.get("user_name", "")
                         saved_ok, fail_note = show_and_save_url(result["rag_key"])
                         if saved_ok:
-                            status_var.set(
+                            set_status(
                                 f"{user_name}님, 이미 발급된 키입니다. 아래 URL이 설정에 저장되었습니다"
                                 "(키는 바뀌지 않았습니다)."
                             )
                         else:
-                            status_var.set(
+                            set_status(
                                 f"{user_name}님, 이미 발급된 키입니다(키는 바뀌지 않았습니다). "
                                 f"이번 실행에만 적용됩니다({fail_note}) - 아래 URL을 복사해 두세요."
                             )
@@ -2392,7 +2498,7 @@ class App:
                             saved_note = "개인 저장소 URL이 저장되었습니다."
                         else:
                             saved_note = f"이번 실행에만 적용됩니다({fail_note})."
-                        status_var.set(f"{user_name}님, {label} 완료 - {saved_note}")
+                        set_status(f"{user_name}님, {label} 완료 - {saved_note}")
                         self.log(f"[개인인증키] {label} 완료 - {user_name}")
                     else:
                         # 버그 수정 - 실패 시 status_var만 바뀌고 app.log/운영로그 어디에도
@@ -2400,10 +2506,12 @@ class App:
                         # 재현 없이는 알아낼 방법이 없었다(2026-09-29 실사용 보고로 발견).
                         reason = result.get("reason", "unknown_error")
                         detail = result.get("detail")
+                        if detail:
+                            detail = register.mask_secrets(detail)
                         message = _REASON_MESSAGES.get(reason, f"실패: {reason}")
                         if detail:
                             message += f" ({detail})"
-                        status_var.set(message)
+                        set_status(message)
                         app_logger.warning(
                             "개인인증키 %s 실패 - empl_id=%s reason=%s detail=%s",
                             label, empl_id, reason, detail,

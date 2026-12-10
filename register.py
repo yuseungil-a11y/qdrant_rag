@@ -175,16 +175,31 @@ DEFAULT_CONFIG = {
 MAX_BASE64_IMAGE_BYTES = 5 * 1024 * 1024  # 이보다 큰 이미지는 용량 문제로 base64 저장 생략
 
 
+# URL 쿼리의 key= 값(rag_key=, api_key= 등 이름이 key로 끝나는 파라미터 포함). 값은 다음
+# 구분자(&, 공백, 따옴표, 괄호, <>, #, 쉼표) 전까지. 퍼센트 인코딩된 "key%3D"도 같이 잡는다.
+_SECRET_QUERY_RE = re.compile(r"(?i)(key(?:=|%3D))[^&\s'\"<>()#,]+")
+
+
+def mask_secrets(text) -> str:
+    """화면/로그에 보여주기 전에 문자열 속 `key=<값>`을 `key=***`로 가린다(4.0.2, QA m2).
+    requests 예외 메시지에는 요청 URL(`.../mcp?key=<키>`)이 그대로 들어가 상단 상태 라벨·진행
+    로그에 키가 보이던 문제 대응 - 표시 직전에 이 함수를 거친다. None은 빈 문자열."""
+    if text is None:
+        return ""
+    return _SECRET_QUERY_RE.sub(r"\1***", str(text))
+
+
 def describe_exception(exc: BaseException) -> str:
     """mcp 클라이언트(anyio/asyncio TaskGroup 기반)가 내부에서 실패하면 진짜 원인이
     ExceptionGroup에 감싸인 채로 올라오는데, str()을 그대로 찍으면 "unhandled errors
     in a TaskGroup (1 sub-exception)"처럼 실제 원인이 안 보이는 메시지만 나온다
     (2026-09-06 실사용 보고 - 엑셀 업로드 중 오류 메시지가 이 형태로만 남아 원인 파악이
-    안 됐음). ExceptionGroup을 재귀적으로 풀어서 실제 하위 예외 메시지까지 이어붙인다."""
+    안 됐음). ExceptionGroup을 재귀적으로 풀어서 실제 하위 예외 메시지까지 이어붙인다.
+    4.0.2: 예외 메시지 속 key= 값은 mask_secrets()로 가려서 돌려준다."""
     if isinstance(exc, BaseExceptionGroup):
         inner = " | ".join(describe_exception(e) for e in exc.exceptions)
-        return f"{exc} -> {inner}"
-    return f"{type(exc).__name__}: {exc}"
+        return mask_secrets(f"{exc} -> {inner}")
+    return mask_secrets(f"{type(exc).__name__}: {exc}")
 
 
 def _is_tool_error(result) -> bool:
@@ -389,10 +404,13 @@ def check_key_status(mcp_url: str, timeout: float = 5.0) -> dict:
     401이 아닌 다른 상태코드(400/404/406 등)가 돌아올 수 있음 - 그래도 "401이 아니면 인증은
     통과한 것"이라는 판단 기준에는 문제 없다.
 
-    반환: {"ok": bool, "reason": str|None}
-    - ok=True: 키가 유효함 (reason은 None)
+    반환: {"ok": bool, "reason": str|None, "short": str|None}
+    - ok=True: 키가 유효함 (reason/short는 None)
     - ok=False: URL이 비어있거나(또는 옛날 플레이스홀더가 남아있거나) / 서버가 401을
-      반환했거나(reason에 서버가 준 사유) / 네트워크 자체가 안 됐음(reason에 예외 메시지)"""
+      반환했거나(reason에 서버가 준 사유) / 네트워크 자체가 안 됐음(reason에 예외 메시지)
+    - short(4.0.2): 상단 상태 라벨용 짧은 문구("URL 미설정"/"연결 실패"/"인증 실패"). 긴 사유가
+      라벨에 그대로 들어가 표시줄의 업데이트 표시를 밀어내던 문제 대응 - 전체 사유는 툴팁/로그로.
+    - reason은 mask_secrets()로 key= 값을 가린 상태다(예외 메시지에 요청 URL이 들어감, QA m2)."""
     # 2026-09-06부터 DEFAULT_CONFIG의 미설정 기본값이 빈 문자열로 바뀌어(설정 화면엔
     # register.SAMPLE_MCP_URL을 예시로만 플레이스홀더 표시) 새로 생성되는 config.json은
     # 빈 값 검사만으로 충분하다. 다만 이 변경 이전에 이미 생성된 config.json은 여전히
@@ -401,18 +419,19 @@ def check_key_status(mcp_url: str, timeout: float = 5.0) -> dict:
     # 401이 아닌 응답을 반환해 "정상"으로 오판되는 사고로 이어졌음 - 실사용 보고로 발견)가
     # 남아있을 수 있어 하위 호환으로 계속 걸러낸다.
     if not mcp_url or "REPLACE_ME" in mcp_url or "example.com" in mcp_url:
-        return {"ok": False, "reason": "URL이 설정되지 않았습니다 (설정에서 실제 서버 주소를 입력하세요)"}
+        return {"ok": False, "reason": "URL이 설정되지 않았습니다 (설정에서 실제 서버 주소를 입력하세요)",
+                "short": "URL 미설정"}
     try:
         resp = requests.get(mcp_url, timeout=timeout)
     except Exception as e:
-        return {"ok": False, "reason": f"서버에 연결할 수 없습니다: {e}"}
+        return {"ok": False, "reason": mask_secrets(f"서버에 연결할 수 없습니다: {e}"), "short": "연결 실패"}
     if resp.status_code == 401:
         try:
             reason = resp.json().get("reason") or "인증 실패"
         except Exception:
             reason = "인증 실패"
-        return {"ok": False, "reason": reason}
-    return {"ok": True, "reason": None}
+        return {"ok": False, "reason": mask_secrets(reason), "short": "인증 실패"}
+    return {"ok": True, "reason": None, "short": None}
 
 
 # 명시적 사용자 요청("qdrant 벡터 등록 프로그램에서 개인저장소 인증키를 발급하는 기능
