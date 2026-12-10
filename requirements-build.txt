@@ -1,6 +1,7 @@
 # Windows 배포 빌드용 고정 버전 (v3.3.3 배포판에 들어 있던 버전 기준).
-# 새 가상환경에서: pip install -r requirements-build.txt && pyinstaller qdrant_register_gui.spec
-# 3.3.3 배포판은 Python 3.14로 빌드됨.
+# 직접 pip/pyinstaller를 돌리지 말고 tools\build_release.ps1을 쓸 것 - Python 3.13 새 venv에 이 파일을
+# 설치하고 PyInstaller -> Inno Setup 설치 파일 + 브리지 zip까지 만든다(4.0.0부터. 3.3.3까지는 Python 3.14).
+# cryptography는 4.0.0부터 자기업데이트 manifest 서명(ed25519) 검증에도 쓴다(self_update.py).
 mcp[cli]==1.29.0
 typer==0.27.1
 click==8.4.2

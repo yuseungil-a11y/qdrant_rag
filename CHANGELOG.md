@@ -5,6 +5,63 @@
 - **minor**: 마이너 기능 변화
 - **patch**: 버그 수정
 
+## 4.0.0
+
+Windows 배포를 Inno Setup 설치 프로그램 방식으로 전환(2단계: 앱의 자동 업데이트 교체). 같은 빌드에서
+설치 파일(`utinfo_vdr-4.0.0-setup.exe`)과 폴더형 브리지 zip(`utinfo_vdr-4.0.0-win.zip`)을 함께 만든다
+(`tools\build_release.ps1`).
+
+- **자동 업데이트를 설치 프로그램 방식으로 교체**: `releases/manifest.json`에 `windows.installer`
+  (`version`, `url`(GitHub Release asset 전체 URL), `sha256`, `format:"inno"`, `signature`)가 추가된다.
+  기존 최상위 `version`과 `windows.path/sha256/format`(브리지 zip)은 그대로라 3.0.0~3.4.2 구버전은
+  `installer`를 무시하고 브리지 zip으로 4.0.0(폴더형)이 된다(하위호환).
+  - **설치형**(설치 폴더에 `unins000.exe`가 있고 HKCU 제거 정보 `InstallLocation`이 현재 폴더): 설치 파일을
+    `<설치폴더>\_update\`에 받아(고유 `.part` 임시 파일 -> sha256 확인 -> `utinfo_vdr-X.Y.Z-setup.exe`)
+    고정 인자 `/SILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /SP- /RELAUNCH=1 /DIR="<설치폴더>"
+    /LOG="<설치폴더>\_update\setup-X.Y.Z.log"`로 실행하고 앱은 종료한다. 명령줄은 문자열로 직접 조립하고
+    manifest에서 인자를 받지 않는다. 기존 zip 폴더 교체(update.bat)는 설치형에서 절대 쓰지 않는다.
+  - **폴더형**(zip으로 받은 3.x/4.0.0): `installer.version`이 현재보다 높으면 같은 명령줄을 현재 폴더로
+    실행해 **설치형으로 전환**(설정 유지). 그래서 브리지 zip으로 받은 폴더형 4.0.0은 4.0.0 게시만으로는
+    전환되지 않고(installer.version 4.0.0 = 현재 버전), `installer.version`이 4.0.1 이상인 다음 버전이
+    게시된 뒤에야 설치형이 된다.
+  - **`installer`가 없는 manifest는 4.x에서 설치형·폴더형 모두 업데이트하지 않는다**(사유 표시 후 중단, QA M1).
+    zip 경로(`version`, `windows.path/sha256`)는 서명 대상이 아니라서, 서명된 manifest에서 `installer`만 지우고
+    `version`/`path`를 바꾸면 서명 검증을 우회할 수 있었기 때문이다. 공개키가 자리표시자인 빌드는 같은
+    경우 "서명 공개키 없음" 사유로 막는다. 기존 zip 폴더 교체 코드(`download_and_apply_app_update`)는 3.x 동작
+    설명용으로만 남고 4.x에서는 `LEGACY_ZIP_UPDATE_ENABLED = False`로 도달하지 않는다.
+  - 매핑된 네트워크 드라이브(`GetDriveTypeW == DRIVE_REMOTE`)에 있는 폴더도 사전 점검에서 거부(QA m3).
+  - 실행 전 사전 점검: 폴더 쓰기 가능, Program Files/Windows/네트워크/드라이브 루트/150자 초과 경로 아님,
+    디스크 여유 공간. 설치 파일 해시를 실행 직전에 다시 확인. 실행 실패(예외) 또는 설치 프로그램이 2초 안에
+    끝나면 앱을 종료하지 않고 안내.
+- **manifest 서명(ed25519)**: 서명 대상 `version|installer.version|installer.url|installer.sha256`. 공개키는
+  `self_update.MANIFEST_PUBLIC_KEY_B64`에 내장(현재 자리표시자 - 운영 키 생성 후 교체 필요). 서명이 없거나
+  틀리거나 공개키가 설정되지 않았으면 installer 경로를 쓰지 않으며, **zip으로 되돌아가지도 않는다**
+  (변조 신호 무시 금지, 브리지 zip 재설치 반복 방지). `tools\sign_manifest.py`(키쌍 생성/서명/확인, 저장소
+  안 키 경로 거부) 추가, `.gitignore`에 키 파일 패턴 추가. `sign`은 서명 전에 최상위 `version` ==
+  `installer.version`, `windows.path`가 실제로 있는 `releases/windows/utinfo_vdr-X.Y.Z-win.zip`(버전 <=
+  installer.version)인지 점검하고 틀리면 `--allow-mismatch` 없이는 서명하지 않는다(QA m6).
+  `build_release.ps1`은 공개키가 자리표시자면 `-DevBuild` 없이는 빌드를 거부하고, `-DevBuild` 산출물은
+  `dist\installer-dev\`에 `-dev` 접미사(`utinfo_vdr-X.Y.Z-dev-setup.exe` 등)로 만들어 운영 파일과 겹치지 않게 한다(QA m5).
+- **시작 시 결과 판정**: `_update\pending.json` 마커(`target_version, from_version, installer, log,
+  started_at`)로 직전 업데이트 결과를 판정 - 성공이면 마커·현재 버전 이하 설치 파일 삭제, 설치 로그는 최근
+  3개만 보존. 실패면 설치 로그 경로와 "보존된 설치 파일을 직접 다시 실행" 안내(설치 파일 보존).
+- **다른 위치 설치형 감지**: 제거 정보의 `InstallLocation`이 현재 폴더가 아니고 그 폴더에 실제로 앱이 있으면
+  안내하고 이 폴더의 자동 업데이트를 중단(그쪽 설치 정보를 덮어쓰지 않음).
+- **브리지 안내**: 폴더형 4.x 첫 실행 1회 "설치 방식 변경 안내"(`_update\bridge_notice_v4.shown`으로 기록,
+  config.json은 건드리지 않음).
+- **설치 프로그램(.iss)**: 자기업데이트 실패로 앱이 깨진 경우의 안내창에 보존된 설치 파일 경로(`{srcexe}`)도 표시.
+  설치 대상 폴더를 알 수 없을 때(`{app}` 미정) `/DIR=` 값을 쓰고, 그것도 설치 기록도 없고 파일 변경 전이면
+  "기존 앱이 깨졌다" 안내창을 띄우지 않는다(QA m4). 금지 경로 검사 전에 `GetLongPathNameW`로 8.3 짧은
+  이름(`C:\PROGRA~1` 등)을 긴 이름으로 바꿔 우회를 막는다(QA m2 - 접합점/심볼릭 링크/subst는 미처리, 한계는 .iss 주석).
+- **빌드**: `tools\build_release.ps1`이 같은 빌드에서 브리지 zip(`tools\make_release_zip.py`, 압축 루트 =
+  exe + `_internal`)도 만들고 두 파일의 sha256을 기록. 배포 빌드는 Python 3.13.
+- **시험**: `tests\test_self_update_installer.py`(URL/확장자/sha256, 서명 정상·변조·키 불일치·키 미설정,
+  마커 판정, 설치형 판정, 명령줄, 실행 실패 처리, 로컬 HTTP 다운로드, installer를 지운 manifest 재현(M1),
+  네트워크 드라이브 거부, 서명 도구의 version/path 점검).
+- **알려진 한계(기록만, QA m1)**: 예전에 정상 서명된 manifest를 그대로 다시 내놓는 재생 공격은 이번에 막지
+  않았다(installer.version이 현재보다 높지 않으면 업데이트하지 않으므로 다운그레이드는 안 되지만, 최신 버전
+  배포를 늦추는 것은 가능).
+
 ## 3.4.2
 
 3.4.1 시험에서 나온 문제 2건의 수정(+ QA 지적 반영).

@@ -148,7 +148,10 @@ else:
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,
-        upx=True,
+        # UPX 압축은 쓰지 않는다(2026-12-10, 설치 프로그램 전환 1단계): UPX로 압축된 exe/dll은
+        # 백신 오탐이 잦고, 빌드 PC에 upx가 PATH에 있느냐에 따라 결과물이 달라진다(없으면
+        # PyInstaller가 조용히 건너뜀 - 기존 배포판도 실제로는 압축되지 않았음).
+        upx=False,
         upx_exclude=[],
         console=False,
         disable_windowed_traceback=False,
@@ -163,7 +166,7 @@ else:
         a.binaries,
         a.datas,
         strip=False,
-        upx=True,
+        upx=False,
         upx_exclude=[],
         name='utinfo_vdr',
     )

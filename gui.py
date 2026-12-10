@@ -91,12 +91,13 @@ except Exception:
     pass  # 로그 파일 자체를 못 만들어도 앱 실행을 막을 이유는 아님
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "3.4.2"
+APP_VERSION = "4.0.0"
 
 # "도움말 > 프로그램 이력"(사용자 요청)에 보여줄 버전별 한 줄 요약 - 최신 버전이 위로
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.0.0", "Windows 설치 프로그램 방식으로 전환 - 자동 업데이트가 서명 확인된 설치 파일을 받아 실행(폴더형 4.0.0은 v4.0.1 이후 버전이 게시되면 그 업데이트 때 설치형으로 자동 전환, 설정 유지)"),
     ("3.4.2", "자기업데이트 교체 실패 시 기존 프로그램을 복원·재실행하고 안내 표시, BOM이 붙은 config.json이 기본값으로 덮어써지던 문제 수정"),
     ("3.4.1", "자기업데이트가 GitHub Release에 올린 배포 파일도 받을 수 있게 변경(스트리밍 다운로드, 해시 검증 유지)"),
     ("3.4.0", "파일등록에 \"메타정보\" 입력(입력 이력, 달력 선택 포함) 추가, 서버 저장 오류를 성공으로 처리할 수 있던 문제 방어"),
@@ -824,9 +825,26 @@ class App:
         self.root.after(100, self.poll_queue)
         threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
         update_failure = self_update.cleanup_stale_update_files()
+        # 4.0.0: 설치 프로그램 방식 업데이트의 결과 판정(마커)과 _update 정리, 설치 상태 안내.
+        # 시작 시 안내창들은 한 콜백에서 순서대로 띄운다(겹쳐 뜨지 않게).
+        startup_notices = []
+        installer_result = self_update.process_pending_update(APP_VERSION)
+        if installer_result and installer_result["result"] == "failure":
+            startup_notices.append(lambda: self._show_installer_failure_notice(installer_result))
+        elif installer_result:
+            self.log(f"[안내] 업데이트 완료: v{installer_result['from_version']} -> v{APP_VERSION}")
+        if getattr(sys, "frozen", False) and sys.platform == "win32":
+            install_state = self_update.get_install_state()
+            app_logger.info("설치 상태: %s", install_state)
+            if install_state["state"] == "other_location":
+                startup_notices.append(lambda: self._show_other_location_notice(install_state))
+            elif self_update.should_show_bridge_notice():
+                startup_notices.append(self._show_bridge_notice)
         threading.Thread(target=self._check_app_update_on_startup, daemon=True).start()
         if update_failure:
             self.root.after(500, lambda: self._show_update_failure_notice(update_failure))
+        if startup_notices:
+            self.root.after(600, lambda: [show() for show in startup_notices])
         if register.CONFIG_READ_FAILED:
             self.root.after(800, self._show_config_read_failure_notice)
 
@@ -858,6 +876,50 @@ class App:
             self.log("[경고] " + notice["detail"].splitlines()[0])
         app_logger.warning("직전 자동 업데이트 실패 안내: %s", notice)
         messagebox.showwarning("자동 업데이트 실패", message, parent=self.root)
+
+    def _show_installer_failure_notice(self, notice: dict):
+        """설치 프로그램 방식 업데이트가 끝나지 못하고 기존 버전이 다시 실행된 경우(시작 시 마커 판정).
+        설치 파일은 _update에 보존돼 있으므로 직접 다시 실행하는 방법을 안내한다."""
+        if notice.get("installer_exists"):
+            action = ("프로그램을 종료한 뒤 아래 설치 파일을 직접 실행하면 다시 설치할 수 있습니다"
+                      "(설정은 유지됩니다).\n설치 파일: %s" % notice["installer"])
+        else:
+            action = "프로그램을 완전히 종료했다가 다시 실행한 뒤 자동 업데이트를 다시 시도하세요."
+        message = (
+            "직전 자동 업데이트(v%s 설치)를 완료하지 못했습니다. 현재 v%s가 실행 중입니다.\n\n%s\n\n설치 로그: %s"
+            % (notice["target_version"], APP_VERSION, action, notice.get("log") or "(없음)")
+        )
+        self.log("[경고] 직전 자동 업데이트(설치 프로그램) 실패 - 설치 로그: %s" % (notice.get("log") or "(없음)"))
+        app_logger.warning("직전 설치 프로그램 업데이트 실패 안내: %s", notice)
+        messagebox.showwarning("자동 업데이트 실패", message, parent=self.root)
+
+    def _show_other_location_notice(self, install_state: dict):
+        message = (
+            "이 프로그램은 다른 위치에 설치 프로그램으로도 설치되어 있습니다.\n\n"
+            "지금 실행한 폴더: %s\n설치된 위치: %s\n\n"
+            "설정이 섞이지 않도록 이 폴더에서는 자동 업데이트를 하지 않습니다. 시작 메뉴의 바로가기(설치된 쪽)를 "
+            "사용하세요. 이 폴더의 설정(config.json)이 필요하면 프로그램을 모두 종료한 뒤 설치된 폴더로 복사하세요."
+            % (install_state.get("app_dir"), install_state.get("registered_dir"))
+        )
+        self.log("[경고] 다른 위치에 설치형이 있어 이 폴더의 자동 업데이트를 중단합니다: %s" % install_state.get("registered_dir"))
+        messagebox.showwarning("다른 위치에 설치됨", message, parent=self.root)
+
+    def _show_bridge_notice(self):
+        """폴더형(zip) 4.x 첫 실행 1회 안내 - 다음 자동 업데이트부터 설치형으로 바뀐다는 설명."""
+        messagebox.showinfo(
+            "설치 방식 변경 안내",
+            "v%s부터 이 프로그램은 Windows 설치 프로그램 방식으로 배포됩니다.\n\n"
+            "지금은 압축 파일로 받은 '폴더형'이며, 이보다 높은 새 버전(v4.0.1 이후)이 게시되면 그 자동 업데이트 때\n"
+            "설치 프로그램이 이 폴더에 그대로 설치되어 '설치형'으로 전환됩니다(그 전까지는 지금처럼 사용하면 됩니다).\n"
+            "  • 설정(config.json)과 작업 파일은 그대로 유지됩니다.\n"
+            "  • 시작 메뉴 바로가기가 생기고, Windows 설정 > 앱에서 제거할 수 있게 됩니다.\n"
+            "  • 업데이트 중에는 프로그램이 잠시 종료됐다가 자동으로 다시 실행됩니다.\n\n"
+            "이 폴더가 Program Files 아래이거나 경로가 너무 길면 전환할 수 없으니, 그 경우 안내에 따라 "
+            "폴더를 옮기거나 새 설치 파일로 설치하세요.\n\n현재 폴더: %s"
+            % (APP_VERSION, self_update._app_dir()),
+            parent=self.root,
+        )
+        self_update.mark_bridge_notice_shown()
 
     def _show_config_read_failure_notice(self):
         self.log("[경고] config.json을 읽지 못해 기본값으로 실행 중입니다. 설정은 저장되지 않습니다 "
@@ -1117,13 +1179,31 @@ class App:
         threading.Thread(target=self._check_app_update_on_startup, daemon=True).start()
 
     def _show_app_update_indicator(self, result: dict):
+        if self.busy and getattr(self, "_app_update_in_progress", False):
+            return  # 설치 진행 중에는 확인 결과로 계획/라벨을 바꾸지 않는다
         self._app_update_manifest_entry = result.get("manifest_entry")
+        self._app_update_result = result
         if not result["ok"]:
             app_logger.info("업데이트 확인: 대상 아님/실패 - %s", result.get("message"))
             return  # 대상이 아니거나(다른 OS/소스 실행) 확인 실패 - 메인 화면은 조용히 넘어감
-        app_logger.info("업데이트 확인: %s (현재 v%s)", result.get("message"), APP_VERSION)
+        app_logger.info("업데이트 확인: %s (현재 v%s, 방법=%s, 설치상태=%s)", result.get("message"), APP_VERSION,
+                        result.get("method"), result.get("install_state"))
+        if result.get("blocked"):
+            # 자동 업데이트를 막은 이유(서명 검증 실패, 다른 위치 설치형 등) - 깜박이지 않고, 클릭하면 이유 표시.
+            # 1분마다 같은 내용이 반복되므로 바뀌었을 때만 진행 로그에 남긴다.
+            self._start_app_update_blink(False)
+            self.app_update_label.config(text="⚠ 자동 업데이트 중단 (클릭해서 확인)", fg="#c0392b")
+            if result["blocked"] != getattr(self, "_app_update_last_blocked", None):
+                self._app_update_last_blocked = result["blocked"]
+                self.log("[경고] " + result["blocked"])
+            return
+        self._app_update_last_blocked = None
         if result["update_available"]:
-            self.app_update_label.config(text=f"⬆ 새 버전 있음 (v{result['latest_version']}, 클릭해서 업데이트)")
+            if result.get("method") == "installer" and (result.get("installer") or {}).get("mode") == "convert":
+                text = f"⬆ 새 버전 있음 (v{result['latest_version']}, 클릭하면 설치형으로 전환·업데이트)"
+            else:
+                text = f"⬆ 새 버전 있음 (v{result['latest_version']}, 클릭해서 업데이트)"
+            self.app_update_label.config(text=text)
             self._start_app_update_blink(True)
             self.log(f"[안내] 새 버전이 있습니다: v{result['latest_version']}")
         else:
@@ -1146,17 +1226,33 @@ class App:
         self.root.after(500, self._animate_app_update_blink)
 
     def _on_click_app_update_label(self):
-        if not self._app_update_manifest_entry:
+        result = getattr(self, "_app_update_result", None) or {}
+        if result.get("blocked"):
+            messagebox.showwarning("자동 업데이트 중단", result["blocked"], parent=self.root)
+            return
+        if not self._app_update_manifest_entry or not result.get("update_available"):
             return
         if self.busy:
             self.log("[알림] 이미 처리 중입니다. 완료 후 다시 시도하세요.")
             return
-        if not messagebox.askyesno(
-            "업데이트 설치",
-            "새 버전을 내려받아 설치합니다. 설치가 끝나면 프로그램이 자동으로 재시작됩니다.\n"
-            "계속하시겠습니까?",
-        ):
+        installer = result.get("installer") or {}
+        if result.get("method") == "installer" and installer.get("mode") == "convert":
+            question = (
+                "새 버전(v%s) 설치 프로그램을 내려받아 이 폴더에 설치합니다. 이번 업데이트부터 '설치형'으로 "
+                "전환됩니다(설정 유지, 시작 메뉴 바로가기와 Windows '앱' 목록의 제거 항목이 생김).\n\n"
+                "설치 중에는 프로그램이 잠시 종료됐다가 자동으로 다시 실행됩니다.\n"
+                "폴더: %s\n\n계속하시겠습니까?" % (installer.get("version"), self_update._app_dir())
+            )
+        elif result.get("method") == "installer":
+            question = ("새 버전(v%s) 설치 프로그램을 내려받아 실행합니다. 설치 중에는 프로그램이 잠시 종료됐다가 "
+                        "자동으로 다시 실행됩니다.\n계속하시겠습니까?" % installer.get("version"))
+        else:
+            question = ("새 버전을 내려받아 설치합니다. 설치가 끝나면 프로그램이 자동으로 재시작됩니다.\n"
+                        "계속하시겠습니까?")
+        if not messagebox.askyesno("업데이트 설치", question):
             return
+        self._app_update_plan = result
+        self._app_update_in_progress = True
         # 주의(2026-09-06, 실사용 중 발견): self.busy를 여기서 True로 세우지 않으면, 다운로드
         # 중(수 초~수십 초) 라벨을 다시 클릭했을 때 위 self.busy 체크가 통과해버려 두 번째
         # 업데이트 스레드가 동시에 시작될 수 있었다 - 각자 같은 "_new" 폴더에 압축을 풀고
@@ -1167,9 +1263,20 @@ class App:
         threading.Thread(target=self._run_app_update_install, daemon=True).start()
 
     def _run_app_update_install(self):
-        app_logger.info("자기업데이트 설치 시작: manifest_entry=%s", self._app_update_manifest_entry)
+        plan = getattr(self, "_app_update_plan", None) or {}
+        app_logger.info("자기업데이트 설치 시작: method=%s, manifest_entry=%s", plan.get("method"), plan.get("manifest_entry"))
         try:
-            self_update.download_and_apply_app_update(self._app_update_manifest_entry)
+            if plan.get("method") == "installer":
+                # 설치 프로그램 방식(설치형 업데이트 또는 폴더형 -> 설치형 전환). zip 교체는 쓰지 않는다.
+                setup_path = self_update.fetch_installer(plan["installer"])
+                self.root.after(0, lambda: self.app_update_label.config(text="설치 프로그램 실행 중...", fg="#888888"))
+                self_update.run_installer_and_exit(setup_path, plan["installer"], APP_VERSION)
+                app_logger.info("설치 프로그램 실행됨 - 이 프로세스는 곧 종료됨(정상)")
+                self.root.after(0, self.root.destroy)
+                return
+            # 4.0.0(QA M1): zip 교체 방식은 쓰지 않는다(서명 우회 통로). decide_app_update는 installer
+            # 말고는 업데이트 방법을 내지 않으므로 여기까지 오면 비정상 - 업데이트하지 않는다.
+            raise RuntimeError("업데이트 방법을 정하지 못했습니다. 잠시 후 다시 시도하세요.")
         except Exception as e:
             # app_logger.exception()으로 전체 트레이스백까지 app.log에 남긴다 - 원래는
             # console=False라 sys.stderr가 devnull로 가서 조용히 사라졌을 예외까지 잡음
@@ -1178,13 +1285,10 @@ class App:
             err_msg = str(e)  # except 블록이 끝나면 e가 지워져 lambda에서 참조하면 NameError
             self.root.after(0, lambda: self._show_app_update_install_result(False, err_msg))
             return
-        app_logger.info("배치 스크립트 실행됨 - 이 프로세스는 곧 종료됨(정상)")
-        # 배치 스크립트가 파일 교체+재실행을 맡고, 이 프로세스는 스스로 종료해야 파일 잠금이
-        # 풀려서 배치 스크립트가 진행될 수 있다.
-        self.root.after(0, self.root.destroy)
 
     def _show_app_update_install_result(self, success: bool, error: str):
         self.busy = False
+        self._app_update_in_progress = False
         if success:
             return
         self.app_update_label.config(text="⬆ 업데이트 설치 실패 (클릭해서 재시도)", fg="#c0392b")

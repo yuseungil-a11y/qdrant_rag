@@ -17,3 +17,13 @@ sites.txt
 
 # macOS Finder 메타데이터
 .DS_Store
+
+# manifest 서명 비밀키는 절대 저장소에 두지 않는다(tools/sign_manifest.py는 저장소 밖 경로만 허용).
+# 실수로 복사해 넣어도 커밋되지 않도록 키 파일 패턴을 막아 둔다.
+*.pem
+*.key
+*.p8
+*_ed25519*
+manifest_signing*
+# 자기업데이트 작업 폴더(설치 파일/로그/마커) - 소스 실행 시 저장소 루트에 생길 수 있음
+_update/

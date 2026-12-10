@@ -22,8 +22,21 @@ mcp_config_helper.py의 MediaWiki MCP 서버 업데이트와 같은 방식(이 g
 현재는 Windows onedir exe만 지원한다 - macOS는 이미 onedir(.app 번들)이라 방식이 또 다르고,
 아직 이 자기-업데이트 기능의 대상이 아니다(소스에서 직접 실행 중일 때도 지원 안 함 - 그럴
 땐 git pull로 업데이트하면 되므로).
+
+4.0.0부터(설치 프로그램 전환 2단계): manifest의 windows.installer(Inno Setup 설치 파일, GitHub
+Release asset)를 우선 사용한다. 설치형(설치 프로그램으로 깐 폴더)은 항상 설치 파일을 받아
+무인 실행하고(위 zip 폴더 교체는 절대 쓰지 않음), 폴더형(zip으로 받은 3.x/4.0.0 브리지)은
+installer.version이 현재보다 높을 때만 같은 설치 파일을 현재 폴더로 실행해 설치형으로 전환한다 -
+즉 브리지로 받은 폴더형 4.0.0은 installer.version이 4.0.1 이상으로 게시된 뒤에야 설치형이 된다.
+installer 경로는 manifest 서명(ed25519)이 맞을 때만 쓴다. installer 항목이 없는 manifest는 4.x에서
+설치형·폴더형 모두 업데이트하지 않는다(zip 경로는 서명 대상이 아니어서 서명 우회 통로가 되므로 4.x는
+zip 교체를 쓰지 않음 - QA M1). 구버전 3.x는 installer를 무시하고 windows.path의 브리지 zip을 받는다
+(하위호환). 아래 zip 교체 코드(download_and_apply_app_update/_install_from_zip)는 3.x 동작 설명용으로만
+남아 있고 4.x에서는 LEGACY_ZIP_UPDATE_ENABLED=False로 도달하지 않는다.
 """
+import base64
 import hashlib
+import json
 import logging
 import os
 import posixpath
@@ -38,6 +51,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
+
+try:
+    import winreg  # Windows 전용
+except ImportError:  # pragma: no cover - 다른 OS
+    winreg = None
 
 # gui.py가 루트 로거에 파일 핸들러(설치 폴더의 app.log)를 달아두므로, 여기서는 그냥
 # 이름만 있는 로거를 가져다 쓰면 자동으로 같은 파일에 남는다(2026-09-06, "_new 폴더만
@@ -57,6 +75,9 @@ RAW_BASE_URL = "https://raw.githubusercontent.com/yuseungil-a11y/qdrant_rag/main
 ALLOWED_RELEASE = ("https", "github.com", None, "/yuseungil-a11y/qdrant_rag/releases/")
 DOWNLOAD_TIMEOUT = (10, 60)  # (연결, 청크 사이 읽기) 초 - 파일 전체 시간 제한이 아니라 큰 파일도 안전
 DOWNLOAD_LOG_STEP = 10 * 1024 * 1024
+# 4.0.0(QA M1): zip 폴더 교체 자기업데이트(download_and_apply_app_update)는 4.x에서 쓰지 않는다.
+# 구버전 하위호환 설명용으로 코드만 남겨 두며, 이 값을 True로 바꾸지 말 것(서명 우회 통로가 됨).
+LEGACY_ZIP_UPDATE_ENABLED = False
 
 
 def _version_tuple(v: str) -> tuple[int, ...]:
@@ -211,16 +232,89 @@ def cleanup_stale_update_files() -> dict | None:
     return notice
 
 
+def _update_result(ok: bool, update_available: bool, message: str, **extra) -> dict:
+    result = {
+        "ok": ok, "update_available": update_available, "message": message,
+        "manifest_entry": None, "latest_version": None,
+        # 4.0.0 추가 키: method("installer"|"zip"|None), installer(검증된 설치 파일 정보),
+        # install_state("installed"|"portable"|"other_location"), blocked(자동 업데이트를 막은 이유 - 사용자 안내용)
+        "method": None, "installer": None, "install_state": None, "blocked": None,
+    }
+    result.update(extra)
+    return result
+
+
+def decide_app_update(manifest, current_version: str, install_state: dict, public_key_b64: str | None = None,
+                      allowed_release=None) -> dict:
+    """받아 온 manifest와 현재 설치 상태로 업데이트 방법을 정한다(네트워크 없음 - 단위 시험 대상).
+
+    규칙(안전 쪽 우선):
+    - 다른 위치에 설치형이 있으면(other_location) 자동 업데이트 중단.
+    - windows.installer가 있으면 그 경로만 쓴다. 서명/형식 검증에 실패하면 업데이트하지 않는다
+      (zip으로 되돌아가지 않음 - 변조 신호를 무시하지 않고, 브리지 zip 재설치 반복도 막는다).
+    - installer가 없으면 설치형·폴더형 모두 업데이트하지 않는다(blocked). 4.x는 zip 경로를 절대 쓰지
+      않는다(QA M1): zip 경로(windows.path/sha256/최상위 version)는 서명 대상이 아니므로, installer 항목만
+      지우고 version/path를 바꾼 manifest로 서명 검증을 우회할 수 있기 때문이다. 공개키가 자리표시자인
+      빌드(개발/시험)는 installer 유무와 무관하게 no_key 사유로 막는다.
+    """
+    if not isinstance(manifest, dict):
+        return _update_result(False, False, "manifest.json 형식이 올바르지 않습니다.")
+    entry = manifest.get("windows")
+    latest_version = manifest.get("version")
+    if not isinstance(entry, dict) or not isinstance(latest_version, str) or not latest_version:
+        return _update_result(False, False, "manifest.json에 Windows용 항목이 없습니다.")
+    state = install_state.get("state")
+    base = {"manifest_entry": entry, "install_state": state}
+
+    if state == "other_location":
+        reason = ("이 폴더(%s)와 다른 위치(%s)에 설치 프로그램으로 설치된 프로그램이 있어 이 폴더의 자동 업데이트를 "
+                  "중단했습니다. 설치된 쪽(시작 메뉴의 바로가기)을 사용하세요."
+                  % (install_state.get("app_dir"), install_state.get("registered_dir")))
+        return _update_result(True, False, "자동 업데이트 중단(다른 위치에 설치형 있음)", blocked=reason, **base)
+
+    if "installer" in entry:
+        try:
+            inst = validate_installer_entry(manifest, public_key_b64=public_key_b64, allowed_release=allowed_release)
+        except InstallerEntryError as e:
+            log.warning("manifest installer 항목 거부(%s): %s", e.kind, e)
+            if e.kind == "no_key":
+                reason = ("이 빌드에는 업데이트 서명 확인용 공개키가 들어 있지 않아 설치 프로그램 방식 자동 업데이트를 "
+                          "할 수 없습니다. 새 설치 파일을 직접 받아 설치하세요.")
+            else:
+                reason = ("업데이트 정보(manifest)의 설치 파일 항목 검증에 실패해 자동 업데이트를 중단했습니다(%s). "
+                          "잠시 후 다시 확인하거나 관리자에게 문의하세요." % e)
+            return _update_result(True, False, "자동 업데이트 중단(업데이트 정보 검증 실패)", blocked=reason,
+                                  latest_version=latest_version, **base)
+        if _version_tuple(inst["version"]) > _version_tuple(current_version):
+            mode = "upgrade" if state == "installed" else "convert"
+            return _update_result(True, True, f"새 버전 있음: v{inst['version']}", method="installer",
+                                  installer=dict(inst, mode=mode), latest_version=inst["version"], **base)
+        return _update_result(True, False, "최신 버전입니다.", latest_version=inst["version"], **base)
+
+    # installer 항목이 없는 manifest(QA M1): 설치형·폴더형 모두 zip 경로로 가지 않는다. 최상위 version이
+    # 현재보다 높지 않으면 조용히 "최신 버전"(구 manifest 그대로인 정상 상태), 높으면 막고 사유를 보인다.
+    update_available = _version_tuple(latest_version) > _version_tuple(current_version)
+    if not update_available:
+        return _update_result(True, False, "최신 버전입니다.", latest_version=latest_version, **base)
+    if load_public_key(public_key_b64) is None:
+        reason = ("이 빌드에는 업데이트 서명 확인용 공개키가 들어 있지 않아 자동 업데이트를 할 수 없습니다. "
+                  "새 설치 파일을 직접 받아 설치하세요.")
+        return _update_result(True, False, "자동 업데이트 중단(서명 공개키 없음)", blocked=reason,
+                              latest_version=latest_version, **base)
+    log.warning("manifest에 windows.installer 항목이 없어 자동 업데이트를 막음(version=%s)", latest_version)
+    reason = ("새 버전(v%s) 정보에 서명된 설치 프로그램 항목이 없어 자동 업데이트를 중단했습니다. "
+              "4.0.0부터는 서명이 확인된 설치 프로그램으로만 업데이트합니다(업데이트 정보가 잘못 게시됐거나 "
+              "변조됐을 수 있음). 잠시 후 다시 확인하거나 관리자에게 문의하세요." % latest_version)
+    return _update_result(True, False, "자동 업데이트 중단(설치 프로그램 항목 없음)", blocked=reason,
+                          latest_version=latest_version, **base)
+
+
 def check_for_app_update(current_version: str) -> dict:
-    """반환: {"ok": bool, "update_available": bool, "message": str, "manifest_entry": dict|None,
-    "latest_version": str|None}
+    """반환: {"ok", "update_available", "message", "manifest_entry", "latest_version",
+    "method", "installer", "install_state", "blocked"} (decide_app_update 참고)
     - Windows에서 이 프로그램이 exe로 실행 중일 때만 의미가 있다(소스 실행/다른 OS는 대상 아님)."""
     if sys.platform != "win32" or not getattr(sys, "frozen", False):
-        return {
-            "ok": False, "update_available": False,
-            "message": "자기 업데이트는 Windows exe 실행 시에만 지원됩니다.",
-            "manifest_entry": None, "latest_version": None,
-        }
+        return _update_result(False, False, "자기 업데이트는 Windows exe 실행 시에만 지원됩니다.")
     try:
         # raw.githubusercontent.com은 파일이 바뀐 뒤에도 몇 분간 CDN에 캐시된 이전 내용을
         # 돌려줄 수 있다(실측 확인) - 매번 다른 쿼리 문자열을 붙여 캐시를 우회한다.
@@ -228,25 +322,8 @@ def check_for_app_update(current_version: str) -> dict:
         resp.raise_for_status()
         manifest = resp.json()
     except Exception as e:
-        return {
-            "ok": False, "update_available": False, "message": f"업데이트 정보 확인 실패: {e}",
-            "manifest_entry": None, "latest_version": None,
-        }
-
-    entry = manifest.get("windows")
-    latest_version = manifest.get("version")
-    if not entry or not latest_version:
-        return {
-            "ok": False, "update_available": False, "message": "manifest.json에 Windows용 항목이 없습니다.",
-            "manifest_entry": None, "latest_version": None,
-        }
-
-    update_available = _version_tuple(latest_version) > _version_tuple(current_version)
-    message = f"새 버전 있음: v{latest_version}" if update_available else "최신 버전입니다."
-    return {
-        "ok": True, "update_available": update_available, "message": message,
-        "manifest_entry": entry, "latest_version": latest_version,
-    }
+        return _update_result(False, False, f"업데이트 정보 확인 실패: {e}")
+    return decide_app_update(manifest, current_version, get_install_state())
 
 
 def download_and_apply_app_update(manifest_entry: dict) -> None:
@@ -255,8 +332,19 @@ def download_and_apply_app_update(manifest_entry: dict) -> None:
     root.destroy() 등으로 수행). 배치 스크립트가 폴더 교체+재실행을 담당하므로, 이 함수
     자체는 실행 중인 설치 폴더를 직접 건드리지 않는다(자기 자신이 들어있는 폴더를 통째로
     지우거나 옮길 수 없기 때문)."""
+    # 4.0.0(QA M1): 4.x에서는 zip 교체 경로를 쓰지 않는다 - decide_app_update가 method="zip"을 내지 않고,
+    # 여기서도 한 번 더 막는다. zip 경로는 manifest 서명 대상이 아니라 서명 검증을 우회하는 통로가 되기
+    # 때문이다. 아래 본문은 3.x(구버전)가 브리지 zip을 받을 때 어떻게 동작하는지 설명하는 참고용으로 남긴다.
+    if not LEGACY_ZIP_UPDATE_ENABLED:
+        raise RuntimeError("4.0.0부터는 zip 교체 방식 자동 업데이트를 쓰지 않습니다"
+                           "(서명이 확인된 설치 프로그램으로만 업데이트).")
     if not (sys.platform == "win32" and getattr(sys, "frozen", False)):
         raise RuntimeError("자기 업데이트는 Windows exe 실행 시에만 지원됩니다.")
+    # 4.0.0: 설치형(또는 다른 위치에 설치형이 있는 상태)에서는 폴더 통째 교체를 절대 쓰지 않는다 -
+    # 설치 프로그램이 관리하는 폴더를 밖에서 바꿔치기하면 제거 정보·바로가기와 어긋난다.
+    state = get_install_state()["state"]
+    if state != "portable":
+        raise RuntimeError("설치 프로그램으로 설치된 프로그램은 zip 교체 방식으로 업데이트하지 않습니다(상태: %s)." % state)
 
     unsafe = check_update_paths_safe()
     if unsafe:  # 다운로드 전에 거부 - 받은 뒤에야 막으면 76MB를 헛되이 받는다
@@ -535,3 +623,471 @@ def _install_from_zip(zip_path: Path) -> None:
         cwd=tempfile.gettempdir(),
     )
     log.info("배치 스크립트 프로세스 실행 요청 완료")
+
+
+# =====================================================================================
+# 4.0.0: 설치 프로그램(Inno Setup) 방식 자기업데이트
+# =====================================================================================
+# installer/utinfo_vdr.iss의 AppId와 같아야 한다(바꾸면 설치형 판정이 깨짐).
+APP_ID_GUID = "{C1E4C755-BD40-45F8-922D-DE7B7D69128D}"
+UNINSTALL_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + APP_ID_GUID + "_is1"
+UNINSTALLER_NAME = "unins000.exe"
+APP_EXE_NAME = "utinfo_vdr.exe"
+UPDATE_DIR_NAME = "_update"            # <설치폴더>\_update - 설치 파일/로그/마커 (공용 TEMP를 쓰지 않음)
+PENDING_MARKER_NAME = "pending.json"
+BRIDGE_NOTICE_FLAG = "bridge_notice_v4.shown"
+INSTALLER_FILE_FMT = "utinfo_vdr-{}-setup.exe"
+SETUP_LOG_FMT = "setup-{}.log"
+KEEP_SETUP_LOGS = 3
+MIN_FREE_BYTES = 600 * 1024 * 1024    # 설치 파일(약 60MB) + 풀린 _internal(약 170MB) + 여유
+MAX_APP_DIR_LEN = 150                 # .iss의 MaxAppDirLen과 같게(MAX_PATH 초과 방지)
+INSTALLER_EARLY_EXIT_WAIT = 2.0       # 설치 파일을 띄운 뒤 곧바로 죽었는지 확인하는 시간(초)
+
+# manifest 서명 검증용 ed25519 공개키(raw 32바이트의 base64). 비밀키는 저장소 밖에만 둔다
+# (tools/sign_manifest.py genkey). 값이 올바른 키가 아니면 "키 미설정"으로 보고 installer 경로를
+# 쓰지 않는다(안전 쪽) - 이 상태로 빌드한 4.x를 게시하면 설치형 사용자가 자동 업데이트를 못 받는다.
+MANIFEST_PUBLIC_KEY_B64 = "rSJTc8p6Pwq+SOIxOBpbcRev8FvWnvdxqxIw/De0DEM="
+
+_VERSION_RE = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
+_INSTALLER_FILE_RE = re.compile(r"utinfo_vdr-([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})-setup\.exe", re.IGNORECASE)
+
+
+class InstallerEntryError(RuntimeError):
+    """manifest.windows.installer 거부. kind: invalid | no_key | no_signature | bad_signature"""
+
+    def __init__(self, kind: str, message: str):
+        super().__init__(message)
+        self.kind = kind
+
+
+# ---------------- 설치 상태 ----------------
+
+def _norm_dir(path) -> str:
+    return os.path.normcase(os.path.abspath(str(path).rstrip("\\/") or str(path)))
+
+
+def _same_dir(a, b) -> bool:
+    try:
+        if _norm_dir(a) == _norm_dir(b):
+            return True
+        return os.path.normcase(os.path.realpath(str(a))) == os.path.normcase(os.path.realpath(str(b)))
+    except Exception:
+        return False
+
+
+def read_registered_install_dir() -> str | None:
+    """HKCU Uninstall\\{AppId}_is1의 InstallLocation(없으면 'Inno Setup: App Path'). 없으면 None."""
+    if winreg is None:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_REG_KEY) as key:
+            for name in ("InstallLocation", "Inno Setup: App Path"):
+                try:
+                    value, _ = winreg.QueryValueEx(key, name)
+                except OSError:
+                    continue
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+    except OSError:
+        return None
+    return None
+
+
+def get_install_state(app_dir: Path | None = None, registered_dir: str | None | bool = False) -> dict:
+    """현재 폴더의 설치 상태. registered_dir를 넘기면 레지스트리 대신 그 값을 쓴다(시험용).
+    - installed: 폴더에 unins000.exe가 있고, 레지스트리 InstallLocation이 이 폴더
+    - other_location: 레지스트리가 가리키는 다른 폴더에 실제로 이 프로그램이 깔려 있음
+      (그쪽 설치 정보를 덮어쓰지 않도록 이 폴더의 자동 업데이트를 중단)
+    - portable: 그 외(zip으로 받은 폴더형, 레지스트리가 지워진 폴더를 가리키는 경우 포함)"""
+    app_dir = Path(app_dir) if app_dir is not None else _app_dir()
+    reg = read_registered_install_dir() if registered_dir is False else registered_dir
+    has_uninstaller = (app_dir / UNINSTALLER_NAME).is_file()
+    info = {"app_dir": str(app_dir), "registered_dir": reg, "has_uninstaller": has_uninstaller}
+    if reg and _same_dir(reg, app_dir):
+        info["state"] = "installed" if has_uninstaller else "portable"
+    elif reg and (Path(reg) / APP_EXE_NAME).is_file():
+        info["state"] = "other_location"
+    else:
+        info["state"] = "portable"
+    return info
+
+
+def is_installed_mode(app_dir: Path | None = None) -> bool:
+    return get_install_state(app_dir)["state"] == "installed"
+
+
+# ---------------- manifest 서명 ----------------
+
+def installer_signing_payload(manifest: dict) -> bytes:
+    """서명 대상 정규 문자열: version|installer.version|installer.url|installer.sha256 (manifest에 적힌
+    문자열 그대로, UTF-8). tools/sign_manifest.py도 이 함수를 쓴다."""
+    try:
+        inst = manifest["windows"]["installer"]
+        fields = [manifest["version"], inst["version"], inst["url"], inst["sha256"]]
+    except (KeyError, TypeError):
+        raise InstallerEntryError("invalid", "manifest에 version/windows.installer(version, url, sha256)가 없습니다")
+    if not all(isinstance(f, str) and f and "|" not in f for f in fields):
+        raise InstallerEntryError("invalid", "manifest의 서명 대상 값 형식이 올바르지 않습니다")
+    return "|".join(fields).encode("utf-8")
+
+
+def load_public_key(public_key_b64: str | None = None):
+    """공개키 객체, 키가 설정되지 않았거나 형식이 틀리면 None."""
+    text = MANIFEST_PUBLIC_KEY_B64 if public_key_b64 is None else public_key_b64
+    try:
+        raw = base64.b64decode(str(text).strip(), validate=True)
+    except Exception:
+        return None
+    if len(raw) != 32:
+        return None
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    try:
+        return Ed25519PublicKey.from_public_bytes(raw)
+    except Exception:
+        return None
+
+
+def verify_installer_signature(manifest: dict, public_key_b64: str | None = None) -> None:
+    """서명이 맞으면 None, 아니면 InstallerEntryError."""
+    payload = installer_signing_payload(manifest)
+    key = load_public_key(public_key_b64)
+    if key is None:
+        raise InstallerEntryError("no_key", "서명 확인용 공개키가 설정되지 않았습니다")
+    sig_text = manifest["windows"]["installer"].get("signature")
+    if not isinstance(sig_text, str) or not sig_text.strip():
+        raise InstallerEntryError("no_signature", "manifest 설치 파일 항목에 서명(signature)이 없습니다")
+    try:
+        sig = base64.b64decode(sig_text.strip(), validate=True)
+    except Exception:
+        raise InstallerEntryError("bad_signature", "서명 형식이 올바르지 않습니다")
+    if len(sig) != 64:
+        raise InstallerEntryError("bad_signature", "서명 길이가 올바르지 않습니다")
+    from cryptography.exceptions import InvalidSignature
+    try:
+        key.verify(sig, payload)
+    except InvalidSignature:
+        raise InstallerEntryError("bad_signature", "서명이 일치하지 않습니다(업데이트 정보가 변조됐거나 키가 다름)")
+
+
+def _check_installer_url(url, allowed_release=None) -> str:
+    """설치 파일 주소: 전체 URL(Release asset)만, 허용 접두사 검사(resolve_download_url), 파일명은 .exe."""
+    if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
+        raise InstallerEntryError("invalid", "설치 파일 주소는 GitHub Release 전체 URL이어야 합니다")
+    try:
+        resolved = resolve_download_url(url, allowed_release=allowed_release)
+    except RuntimeError as e:
+        raise InstallerEntryError("invalid", str(e))
+    name = posixpath.basename(urlsplit(resolved).path)
+    if not name.lower().endswith(".exe") or len(name) <= 4:
+        raise InstallerEntryError("invalid", f"설치 파일 주소가 .exe 파일이 아닙니다: {resolved}")
+    return resolved
+
+
+def validate_installer_entry(manifest: dict, public_key_b64: str | None = None, allowed_release=None) -> dict:
+    """manifest.windows.installer를 검증해 {"version", "url"(검증된 최종 URL), "sha256"}를 돌려준다.
+    형식(format=inno, version, url, sha256)과 서명을 모두 확인하며 하나라도 틀리면 InstallerEntryError."""
+    try:
+        inst = manifest["windows"]["installer"]
+    except (KeyError, TypeError):
+        raise InstallerEntryError("invalid", "manifest에 windows.installer 항목이 없습니다")
+    if not isinstance(inst, dict):
+        raise InstallerEntryError("invalid", "windows.installer 형식이 올바르지 않습니다")
+    if inst.get("format") != "inno":
+        raise InstallerEntryError("invalid", f"지원하지 않는 설치 파일 형식입니다: {inst.get('format')!r}")
+    version = inst.get("version")
+    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
+        raise InstallerEntryError("invalid", f"설치 파일 버전 형식이 올바르지 않습니다: {version!r}")
+    url = _check_installer_url(inst.get("url"), allowed_release)
+    try:
+        sha = normalize_sha256(inst.get("sha256"))
+    except RuntimeError as e:
+        raise InstallerEntryError("invalid", str(e))
+    verify_installer_signature(manifest, public_key_b64)
+    return {"version": version, "url": url, "sha256": sha}
+
+
+# ---------------- 사전 점검 / 다운로드 ----------------
+
+def _update_dir(app_dir: Path | None = None) -> Path:
+    return (Path(app_dir) if app_dir is not None else _app_dir()) / UPDATE_DIR_NAME
+
+
+def _forbidden_roots() -> list[str]:
+    roots = []
+    for var in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "SystemRoot", "windir"):
+        value = os.environ.get(var)
+        if value:
+            roots.append(value)
+    return roots
+
+
+_DRIVE_REMOTE = 4  # GetDriveTypeW 반환값 DRIVE_REMOTE
+
+
+def _drive_type(root: str) -> int | None:
+    """드라이브 문자 루트(예: 'Z:\\')의 GetDriveTypeW 값. Windows가 아니거나 실패하면 None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        return int(ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root)))
+    except Exception:
+        return None
+
+
+def _is_remote_drive(path: str) -> bool:
+    """매핑된 네트워크 드라이브(예: Z: -> \\\\server\\share) 위의 경로면 True(QA m3). .iss의
+    AllowNetworkDrive=no와 같은 판정을 받기 전에 걸러, 설치 파일을 헛되이 받지 않게 한다.
+    (8.3 짧은 이름은 여기서 따로 풀지 않는다 - app_dir은 Path(sys.executable).resolve()로 이미 실제 긴 경로다.)"""
+    drive = os.path.splitdrive(path)[0]
+    if len(drive) != 2 or drive[1] != ":":
+        return False
+    return _drive_type(drive + "\\") == _DRIVE_REMOTE
+
+
+def check_installer_preflight(app_dir: Path | None = None, need_free: int = MIN_FREE_BYTES) -> str | None:
+    """설치 파일을 받거나 실행하기 전에 확인. 문제가 있으면 안내 문구, 없으면 None.
+    (최종 판정은 .iss의 IsForbiddenDir가 하고, 여기서는 받기 전에 걸러 헛걸음을 줄인다.)"""
+    app_dir = Path(app_dir) if app_dir is not None else _app_dir()
+    text = str(app_dir)
+    if not (app_dir / APP_EXE_NAME).is_file():
+        return f"현재 폴더에 {APP_EXE_NAME}이 없어 자동 업데이트를 하지 않습니다: {app_dir}"
+    if '"' in text:
+        return f"설치 폴더 경로에 큰따옴표가 있어 자동 업데이트를 할 수 없습니다: {app_dir}"
+    if text.startswith("\\\\") or len(text.rstrip("\\")) <= 2 or _is_remote_drive(text):
+        return f"네트워크 경로(네트워크 드라이브 포함)나 드라이브 루트에서는 자동 업데이트(설치형 전환)를 할 수 없습니다: {app_dir}"
+    if len(text) > MAX_APP_DIR_LEN:
+        return f"설치 폴더 경로가 너무 깁니다({len(text)}자, 최대 {MAX_APP_DIR_LEN}자). 더 짧은 경로로 옮겨 주세요: {app_dir}"
+    for root in _forbidden_roots():
+        if _norm_dir(text) == _norm_dir(root) or _norm_dir(text).startswith(_norm_dir(root) + os.sep):
+            return ("Program Files/Windows 폴더 아래에서는 자동 업데이트(설치형 전환)를 할 수 없습니다. "
+                    "프로그램 폴더를 다른 곳(예: 문서 폴더)으로 옮기거나 새 설치 파일로 설치하세요: %s" % app_dir)
+    try:
+        fd, probe = tempfile.mkstemp(prefix=".write_test_", dir=str(app_dir))
+        os.close(fd)
+        os.unlink(probe)
+        upd = _update_dir(app_dir)
+        upd.mkdir(exist_ok=True)
+        fd, probe = tempfile.mkstemp(prefix=".write_test_", dir=str(upd))
+        os.close(fd)
+        os.unlink(probe)
+    except OSError as e:
+        return f"설치 폴더에 쓸 수 없어 자동 업데이트를 할 수 없습니다({e}): {app_dir}"
+    try:
+        free = shutil.disk_usage(str(app_dir)).free
+    except OSError:
+        free = None
+    if free is not None and free < need_free:
+        return "디스크 여유 공간이 부족합니다(필요 약 %d MB, 남은 공간 %d MB)." % (need_free // 2**20, free // 2**20)
+    return None
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fetch_installer(installer: dict, app_dir: Path | None = None, allowed_release=None) -> Path:
+    """검증된 installer({"version","url","sha256"})의 설치 파일을 <설치폴더>\\_update\\에 받는다.
+    고유한 .part 임시 파일에 스트리밍 저장 + sha256 확인 후에만 utinfo_vdr-X.Y.Z-setup.exe로 바꾼다."""
+    app_dir = Path(app_dir) if app_dir is not None else _app_dir()
+    version = installer.get("version")
+    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
+        raise RuntimeError(f"설치 파일 버전 형식이 올바르지 않습니다: {version!r}")
+    url = _check_installer_url(installer.get("url"), allowed_release)  # 검증한 URL 그대로 요청
+    expected = normalize_sha256(installer.get("sha256"))
+    problem = check_installer_preflight(app_dir)
+    if problem:
+        raise RuntimeError(problem)
+    upd = _update_dir(app_dir)
+    upd.mkdir(exist_ok=True)
+    fd, part_name = tempfile.mkstemp(prefix="dl_", suffix=".part", dir=str(upd))
+    os.close(fd)
+    part = Path(part_name)
+    final = upd / INSTALLER_FILE_FMT.format(version)
+    try:
+        log.info("설치 파일 다운로드 시작: %s -> %s", url, part)
+        download_verified(url, part, expected)
+        try:
+            os.replace(part, final)
+        except OSError as e:
+            raise RuntimeError(f"받은 설치 파일을 저장하지 못했습니다(이전 설치 파일이 실행 중일 수 있음): {final} ({e})")
+    finally:
+        part.unlink(missing_ok=True)
+    log.info("설치 파일 준비 완료: %s", final)
+    return final
+
+
+# ---------------- 실행 ----------------
+
+def build_installer_command(setup_path, app_dir, log_path) -> str:
+    """고정 인자 명령줄(문자열로 직접 조립 - manifest에서 인자를 받지 않는다). /DIR은 따옴표로 감싸고
+    끝 역슬래시를 뗀다(\\" 이스케이프로 해석되지 않도록). /NOCLOSEAPPLICATIONS는 쓰지 않는다."""
+    setup_s, app_s, log_s = str(setup_path), str(app_dir).rstrip("\\/"), str(log_path)
+    for s in (setup_s, app_s, log_s):
+        if '"' in s or "\r" in s or "\n" in s or not s:
+            raise RuntimeError(f"명령줄에 쓸 수 없는 경로입니다: {s!r}")
+    return (f'"{setup_s}" /SILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /SP- /RELAUNCH=1 '
+            f'/DIR="{app_s}" /LOG="{log_s}"')
+
+
+def _write_json_atomic(path: Path, data: dict) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def run_installer_and_exit(setup_path, installer: dict, current_version: str, app_dir: Path | None = None,
+                           popen=None, early_exit_wait: float = INSTALLER_EARLY_EXIT_WAIT):
+    """설치 파일을 무인 실행한다. 성공(프로세스가 떠서 대기 중)하면 Popen 객체를 돌려주고, 호출부는
+    그때만 앱을 종료한다(설치 프로그램이 앱의 뮤텍스가 풀리길 최대 60초 기다림). 실패하면 마커를
+    지우고 RuntimeError - 앱은 그대로 유지한다."""
+    app_dir = Path(app_dir) if app_dir is not None else _app_dir()
+    setup_path = Path(setup_path)
+    version = installer.get("version")
+    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
+        raise RuntimeError(f"설치 파일 버전 형식이 올바르지 않습니다: {version!r}")
+    state = get_install_state(app_dir)
+    if state["state"] == "other_location":
+        raise RuntimeError("다른 위치(%s)에 설치형이 있어 이 폴더에서 설치 프로그램을 실행하지 않습니다." % state["registered_dir"])
+    problem = check_installer_preflight(app_dir, need_free=MIN_FREE_BYTES // 2)
+    if problem:
+        raise RuntimeError(problem)
+    upd = _update_dir(app_dir)
+    if not _same_dir(setup_path.parent, upd) or not _INSTALLER_FILE_RE.fullmatch(setup_path.name):
+        raise RuntimeError(f"예상 위치의 설치 파일이 아닙니다: {setup_path}")
+    # 받은 뒤 실행 전까지 파일이 바뀌지 않았는지 한 번 더 확인
+    if _sha256_file(setup_path) != normalize_sha256(installer.get("sha256")):
+        raise RuntimeError("설치 파일의 해시가 manifest와 다릅니다(파일이 바뀌었을 수 있음). 다시 시도하세요.")
+    setup_log = upd / SETUP_LOG_FMT.format(version)
+    cmd = build_installer_command(setup_path, app_dir, setup_log)
+    marker = upd / PENDING_MARKER_NAME
+    _write_json_atomic(marker, {
+        "target_version": version,
+        "from_version": current_version,
+        "installer": str(setup_path),
+        "log": str(setup_log),
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    })
+    log.info("설치 프로그램 실행: %s", cmd)
+    popen = popen or subprocess.Popen
+    try:
+        proc = popen(cmd, cwd=str(upd), close_fds=True)
+    except Exception as e:
+        marker.unlink(missing_ok=True)
+        raise RuntimeError(f"설치 프로그램을 실행하지 못했습니다: {e}")
+    # 정상이면 설치 프로그램은 이 앱이 끝나길(뮤텍스) 기다리며 떠 있다. 곧바로 끝났다면 실패.
+    try:
+        code = proc.wait(timeout=early_exit_wait)
+    except subprocess.TimeoutExpired:
+        log.info("설치 프로그램 대기 중 확인 - 앱 종료 진행")
+        return proc
+    marker.unlink(missing_ok=True)
+    raise RuntimeError(f"설치 프로그램이 바로 종료되었습니다(종료코드 {code}). 설치 로그: {setup_log}")
+
+
+# ---------------- 시작 시 처리 ----------------
+
+def _installer_file_version(path: Path) -> tuple[int, ...] | None:
+    m = _INSTALLER_FILE_RE.fullmatch(path.name)
+    return _version_tuple(m.group(1)) if m else None
+
+
+def cleanup_update_dir(current_version: str, app_dir: Path | None = None) -> None:
+    """_update 정리: 남은 .part 삭제, 현재 버전 이하 설치 파일 삭제(더 높은 버전 설치 파일은 재설치용으로 보존),
+    설치 로그는 최근 KEEP_SETUP_LOGS개만 보존. 삭제 실패(설치 프로그램이 아직 실행 중 등)는 다음 시작 때 재시도."""
+    upd = _update_dir(app_dir)
+    if not upd.is_dir():
+        return
+    cur = _version_tuple(current_version)
+    logs = []
+    for item in upd.iterdir():
+        try:
+            if not item.is_file():
+                continue
+            if item.suffix.lower() == ".part":
+                item.unlink()
+            elif _installer_file_version(item) is not None:
+                if _installer_file_version(item) <= cur:
+                    item.unlink()
+            elif re.fullmatch(r"setup-[0-9.]+\.log", item.name, re.IGNORECASE):
+                logs.append(item)
+        except OSError:
+            pass
+    logs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in logs[KEEP_SETUP_LOGS:]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+
+def process_pending_update(current_version: str, app_dir: Path | None = None) -> dict | None:
+    """시작 시 직전 설치 프로그램 업데이트 결과 판정. 마커가 없으면 정리만 하고 None.
+    성공(현재 버전 >= target): 마커 삭제 + 정리, {"result": "success", ...}.
+    실패(현재 버전 < target): 마커 삭제(안내는 한 번만), 설치 파일은 보존, {"result": "failure", ...}."""
+    if app_dir is None:
+        if not (sys.platform == "win32" and getattr(sys, "frozen", False)):
+            return None
+        app_dir = _app_dir()
+    app_dir = Path(app_dir)
+    marker = _update_dir(app_dir) / PENDING_MARKER_NAME
+    notice = None
+    try:
+        if marker.is_file():
+            try:
+                data = json.loads(marker.read_text(encoding="utf-8-sig"))
+                target = data.get("target_version")
+                if not isinstance(target, str) or not _VERSION_RE.fullmatch(target):
+                    raise ValueError("target_version")
+            except Exception:
+                log.warning("업데이트 마커를 읽지 못해 삭제: %s", marker)
+                data, target = None, None
+            if target:
+                ok = _version_tuple(current_version) >= _version_tuple(target)
+                installer = str(data.get("installer") or "")
+                notice = {
+                    "result": "success" if ok else "failure",
+                    "target_version": target,
+                    "from_version": str(data.get("from_version") or ""),
+                    "log": str(data.get("log") or ""),
+                    "installer": installer,
+                    "installer_exists": bool(installer) and Path(installer).is_file(),
+                }
+                log.info("직전 설치 프로그램 업데이트 결과: %s", notice)
+            marker.unlink(missing_ok=True)
+        cleanup_update_dir(current_version, app_dir)
+    except Exception:
+        log.exception("업데이트 마커 처리 중 예외")
+    return notice
+
+
+def should_show_bridge_notice(app_dir: Path | None = None) -> bool:
+    """폴더형(zip) 4.x를 처음 실행했을 때 설치형 전환 안내를 1회 보여줄지."""
+    if app_dir is None:
+        if not (sys.platform == "win32" and getattr(sys, "frozen", False)):
+            return False
+        app_dir = _app_dir()
+    try:
+        if (_update_dir(app_dir) / BRIDGE_NOTICE_FLAG).exists():
+            return False
+        return get_install_state(Path(app_dir))["state"] == "portable"
+    except Exception:
+        return False
+
+
+def mark_bridge_notice_shown(app_dir: Path | None = None) -> None:
+    try:
+        upd = _update_dir(app_dir)
+        upd.mkdir(exist_ok=True)
+        (upd / BRIDGE_NOTICE_FLAG).write_text(time.strftime("%Y-%m-%dT%H:%M:%S") + "\n", encoding="utf-8")
+    except Exception:
+        log.exception("브리지 안내 표시 기록 실패")

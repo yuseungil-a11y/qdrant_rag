@@ -12,7 +12,11 @@
 | `wiki_upload.py` | 위키 등록 핵심 로직 — `register.py`의 텍스트 추출기를 재사용해 MediaWiki 페이지로 업로드 |
 | `gui.py` | 데스크톱 GUI(tkinter) — Qdrant 등록과 위키 등록을 한 창에서 함께 사용 (현재 주력 사용 방식) |
 | `config.json` | 실행 설정 (없으면 최초 실행 시 기본값으로 자동 생성) |
-| `dist/qdrant_register_gui.exe` | Windows용 GUI를 PyInstaller onefile로 빌드한 배포용 실행파일 |
+| `self_update.py` | 자기업데이트(4.0.0~ 설치 프로그램 방식만 사용, zip 교체 코드는 구버전 동작 설명용으로만 남음) |
+| `installer/utinfo_vdr.iss` | Inno Setup 6 설치 프로그램 스크립트 |
+| `tools/build_release.ps1` | 배포 빌드(Python 3.13 venv -> PyInstaller -> 설치 파일 + 브리지 zip) |
+| `tools/sign_manifest.py` | manifest 설치 파일 항목 ed25519 서명(키쌍 생성/서명/확인) |
+| `dist/installer/utinfo_vdr-X.Y.Z-setup.exe` | Windows 설치 파일(PyInstaller onedir 결과를 Inno Setup으로 묶음) |
 
 CLI(`register.exe`)는 더 이상 빌드하지 않음 — GUI만 사용.
 
@@ -164,22 +168,27 @@ CLI(`python register.py`)는 입력 항목 없이 등록하며 자동 항목만 
 | exe | 상태 |
 |---|---|
 | `register.exe` (CLI) | 빌드 중단 — 더 이상 사용 안 함 |
-| `qdrant_register_gui.exe` (GUI) | 현재 사용 중, pptx/xlsx/hwpx 이미지 추출까지 반영된 최신 버전 |
+| `utinfo_vdr.exe` (GUI, onedir) | 현재 사용 중. 4.0.0부터 설치 프로그램(`utinfo_vdr-X.Y.Z-setup.exe`)으로 배포 |
 
-재빌드 명령 (의존성 버전은 `requirements-build.txt`에 고정 - 새 가상환경에 설치해서 빌드):
-```bash
-py -m pip install -r requirements-build.txt
-cd C:\Claude_DEV\qdrant_rag
-py -m PyInstaller register.spec        # CLI (참고용, 미사용)
-py -m PyInstaller qdrant_register_gui.spec   # GUI
+배포 빌드는 **Python 3.13 + `tools\build_release.ps1`** 로만 한다(새 venv에 `requirements-build.txt` 고정 버전 설치
+-> PyInstaller onedir -> 구성 검사 -> Inno Setup 6 컴파일 -> 같은 빌드의 브리지 zip 생성 -> sha256 기록).
+Inno Setup 6이 필요하다(`winget install JRSoftware.InnoSetup --scope user`).
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_release.ps1            # 운영 빌드(운영 공개키 필요)
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_release.ps1 -DevBuild  # 시험용(게시 금지)
 ```
+결과: `dist\installer\utinfo_vdr-<ver>-setup.exe`, `dist\installer\utinfo_vdr-<ver>-win.zip`, `dist\installer\build_release-<ver>.log`.
+`-DevBuild`이면 `dist\installer-dev\`에 `-dev` 접미사(`utinfo_vdr-<ver>-dev-setup.exe` 등)로 나온다(운영 파일과 분리, 게시 금지).
+`self_update.py`의 `MANIFEST_PUBLIC_KEY_B64`가 자리표시자이면 운영 빌드는 거부된다(`-DevBuild`만 허용).
+단위 시험: `python -m unittest discover -s tests -v`(cryptography, requests 필요).
 
 ## 배포 / 자기업데이트
 
-- Windows exe는 시작할 때와 실행 중 주기적으로 `releases/manifest.json`(저장소 `main`)을 읽어 새 버전이 있으면 상단에 표시하고, 클릭하면 zip을 받아 설치 폴더를 통째로 교체함(`self_update.py`, `config.json` 등 사용자 파일은 보존).
-- `manifest.json`의 `windows.path`는 두 형식을 지원: 저장소 상대경로(`releases/windows/...zip`), 또는 GitHub Release 첨부파일 전체 URL(`https://github.com/yuseungil-a11y/qdrant_rag/releases/...` - 호스트·경로를 정확히 비교하고 `..` 등 경로 우회는 거부). 두 방식 모두 `sha256`이 필수이고 다운로드는 스트리밍이며 받은 파일의 `sha256`을 검증함. 실제 신뢰 경계는 저장소 `main`의 `manifest.json` 무결성과 TLS임.
-- 3.4.0 이하 구버전은 상대경로만 이해하므로, 모든 사용자가 3.4.1 이상으로 올라온 것이 확인될 때까지는 manifest를 상대경로(저장소에 zip 커밋) 방식으로만 게시하고 그 이후부터 Release URL로 전환함. 게시 절차와 보관 개수(최근 3개) 규칙은 `CLAUDE.md` 참고.
-- 빌드: `requirements-build.txt`의 고정 버전으로 새 가상환경을 만들어 `pyinstaller qdrant_register_gui.spec`.
+- Windows exe는 시작할 때와 실행 중 1분마다 `releases/manifest.json`(저장소 `main`)을 읽어 새 버전이 있으면 상단에 표시하고, 클릭하면 업데이트한다(`self_update.py`).
+- **4.0.0부터 설치 프로그램 방식**: manifest의 `windows.installer`(`version`, `url` = GitHub Release asset 전체 URL, `sha256`, `format:"inno"`, `signature`)를 쓴다. 설치 파일을 `<설치폴더>\_update\`에 받아 해시 확인 후 무인 실행(`/SILENT ... /RELAUNCH=1 /DIR="<설치폴더>"`)하고, 설치 프로그램이 `_internal`만 교체한 뒤 앱을 다시 실행한다(`config.json` 등 사용자 파일 보존). 폴더형(zip으로 받은 버전)은 `installer.version`이 현재보다 높을 때 같은 방식으로 현재 폴더가 설치형으로 전환된다(브리지로 받은 폴더형 4.0.0은 4.0.1 이후 버전이 게시된 뒤 전환). manifest에 `installer`가 없으면 4.x는 업데이트하지 않는다(zip 교체 경로는 4.x에서 쓰지 않음).
+- `windows.installer`는 ed25519 서명(`version|installer.version|installer.url|installer.sha256`)이 앱에 내장된 공개키로 확인될 때만 쓴다. 서명 생성은 `tools\sign_manifest.py`(비밀키는 저장소 밖).
+- 구버전(3.0.0~3.4.2)은 `installer`를 무시하고 `windows.path`의 브리지 zip(4.0.0 폴더형)을 받아 설치 폴더를 통째로 교체한다. `windows.path`는 저장소 상대경로(`releases/windows/...zip`) 또는 Release URL을 지원(3.4.1+)하며 `sha256` 필수. 3.4.0 이하는 상대경로만 이해하므로 브리지 zip은 상대경로로 게시한다.
+- 게시 절차(Release asset, 서명, 브리지 zip 보관 예외)는 `CLAUDE.md` 참고.
 
 ## 이번 개발 과정에서 고친 주요 버그
 
