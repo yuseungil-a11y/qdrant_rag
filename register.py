@@ -437,11 +437,39 @@ def _generate_client_key() -> str:
     return secrets.token_urlsafe(24)
 
 
+# URL 비예약 문자(RFC 3986 unreserved)만 - 그대로 ?key= 쿼리에 넣어도 인코딩이 필요 없다.
+# 자가발급 키(token_urlsafe)와 관리자 GUI 키(영숫자 10자) 모두 통과한다.
+_SAFE_RAG_KEY_RE = re.compile(r"[A-Za-z0-9._~\-]{4,256}")
+
+
+def build_personal_mcp_url(rag_key: str) -> str:
+    """자가발급/재발급/기존 키 재표시 화면이 공통으로 쓰는 개인 저장소 MCP URL 조립.
+    호스트는 SELF_SERVICE_BASE_URL 하나만 쓴다(새 호스트 상수를 만들지 않음).
+    반환값에 키가 들어 있으므로 로그·예외 메시지에 남기지 말 것."""
+    return f"{SELF_SERVICE_BASE_URL}/mcp?key={rag_key}"
+
+
+def _sanitize_self_service_result(result) -> dict:
+    """서버 응답을 그대로 넘기되, rag_key가 URL 쿼리에 그대로 넣어도 안전한 형식이 아니면
+    (문자열이 아니거나 허용 외 문자 포함) 버린다 - already_registered 응답의 기존 키는
+    관리자가 GUI로 만든 키일 수도 있어 형식을 한 번 더 확인한다. 키가 버려지면 화면은
+    구서버 응답처럼(키 없이) 처리된다."""
+    if not isinstance(result, dict):
+        return {"ok": False, "reason": "server_error", "detail": "응답 형식 오류"}
+    key = result.get("rag_key")
+    if key is not None and not (isinstance(key, str) and _SAFE_RAG_KEY_RE.fullmatch(key)):
+        result = dict(result)
+        result.pop("rag_key", None)
+    return result
+
+
 def _self_service_call(action: str, empl_id: str, password: str, timeout: float = 10.0) -> dict:
     """/mcp/self-service/issue 또는 /mcp/self-service/regenerate(action) 공통 호출부. 키는 매
     시도마다 새로 생성해서 보내고, 서버가 "key_collision"을 반환하면(무작위 값이라
     극히 드묾) 최대 3회까지 새 키로 자동 재시도한다 - 사용자에게는 그 과정이 안 보임.
     :return: 서버 응답 그대로 전달({"ok": bool, "reason": str, "rag_key"?, "user_name"?})
+      - already_registered 응답에도 서버(신버전)가 기존 키를 rag_key로 함께 주면 그대로
+        보존해 넘긴다(구서버는 rag_key 없이 응답 - 호출부가 둘 다 처리).
       - 네트워크 자체가 안 됐으면 {"ok": False, "reason": "network_error", "detail": str}"""
     last_result = {"ok": False, "reason": "unknown_error"}
     for _ in range(3):
@@ -462,6 +490,7 @@ def _self_service_call(action: str, empl_id: str, password: str, timeout: float 
             # 중 확인됨(2026-09-29). 100자만 남겨 로그가 너무 길어지는 것은 방지.
             body_preview = (resp.text or "")[:100].replace("\n", " ")
             return {"ok": False, "reason": "server_error", "detail": f"HTTP {resp.status_code}: {body_preview}"}
+        result = _sanitize_self_service_result(result)
         if result.get("reason") != "key_collision":
             return result
         last_result = result

@@ -91,12 +91,13 @@ except Exception:
     pass  # 로그 파일 자체를 못 만들어도 앱 실행을 막을 이유는 아님
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.0.0"
+APP_VERSION = "4.0.1"
 
 # "도움말 > 프로그램 이력"(사용자 요청)에 보여줄 버전별 한 줄 요약 - 최신 버전이 위로
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.0.1", "개인인증키 창에서 이미 발급된 사용자가 \"발급\"을 누르면 그룹웨어 인증 후 기존 개인 저장소 URL을 표시·복사하고 설정에 자동 저장(서버 4.14.1 이상 필요, 구서버는 기존 안내 유지), 키 비활성(key_inactive) 안내 추가 - 4.0.0 폴더형 사용자가 설치형으로 전환되는 첫 버전"),
     ("4.0.0", "Windows 설치 프로그램 방식으로 전환 - 자동 업데이트가 서명 확인된 설치 파일을 받아 실행(폴더형 4.0.0은 v4.0.1 이후 버전이 게시되면 그 업데이트 때 설치형으로 자동 전환, 설정 유지)"),
     ("3.4.2", "자기업데이트 교체 실패 시 기존 프로그램을 복원·재실행하고 안내 표시, BOM이 붙은 config.json이 기본값으로 덮어써지던 문제 수정"),
     ("3.4.1", "자기업데이트가 GitHub Release에 올린 배포 파일도 받을 수 있게 변경(스트리밍 다운로드, 해시 검증 유지)"),
@@ -2253,10 +2254,11 @@ class App:
         issue_self_service_key()/regenerate_self_service_key()를 호출한다. 성공하면
         받은 키로 개인 저장소 URL을 조립해 화면에 표시(복사 가능)하고 config.json의
         mcp_url에 자동 저장 - 관리자가 미리 키를 만들어 배포하지 않아도 이 화면 하나로
-        최초 접속까지 끝난다."""
+        최초 접속까지 끝난다. 이미 발급된 사용자가 "발급"을 눌러 기존 키를 돌려받은 경우도
+        같은 방식으로 표시·저장·상태 재확인한다."""
         win = tk.Toplevel(self.root)
         win.title("개인인증키 발급/재발급")
-        win.geometry("460x300")
+        win.geometry("460x320")
         win.resizable(False, False)
 
         tk.Label(
@@ -2264,9 +2266,9 @@ class App:
         ).pack(anchor="w", padx=12, pady=(12, 2))
         tk.Label(
             win,
-            text="이미 발급받은 적이 있으면 \"발급\"은 알림만 뜨고 바뀌는 게 없습니다.\n"
-                 "키를 잃어버렸을 때만 \"재발급\"을 누르세요(기존 키는 즉시 무효화됩니다).",
-            fg="#666666", justify="left",
+            text="이미 발급받았다면 \"발급\"을 누르면 기존 키(URL)를 다시 보여주고 저장합니다.\n"
+                 "\"재발급\"은 키를 바꿔야 할 때(유출 등)만 누르세요(기존 키 즉시 무효화).",
+            fg="#666666", justify="left", wraplength=430,
         ).pack(anchor="w", padx=12, pady=(0, 8))
 
         form = tk.Frame(win)
@@ -2306,6 +2308,8 @@ class App:
         _REASON_MESSAGES = {
             "invalid_credentials": "ID 또는 비밀번호가 올바르지 않습니다(퇴사자는 발급 대상이 아닙니다).",
             "already_registered": "이미 발급된 사용자입니다. 키를 잃어버리셨다면 \"재발급\"을 눌러주세요.",
+            "key_inactive": "이미 발급된 키가 비활성(사용 중지) 상태입니다. 관리자에게 문의하세요"
+                            "(재발급해도 비활성 상태는 풀리지 않습니다).",
             "not_registered": "아직 발급받은 적이 없습니다. 먼저 \"발급\"을 눌러주세요.",
             "key_collision": "일시적인 오류입니다. 다시 시도해주세요.",
             "invalid_request": "입력값을 확인해주세요.",
@@ -2332,33 +2336,64 @@ class App:
                 except Exception as e:
                     result = {"ok": False, "reason": "network_error", "detail": register.describe_exception(e)}
 
+                def show_and_save_url(rag_key: str) -> tuple[bool, str]:
+                    """신규발급/재발급 성공과 기존 키 표시가 공유하는 처리 - 전체 URL을 입력란에
+                    표시(복사 가능)하고 config.json의 mcp_url에 자동 저장한 뒤 상단 "개인키" 상태를
+                    재확인한다. 저장에 실패해도 URL은 입력란에 그대로 남아 복사할 수 있다.
+                    반환값: (파일 저장 성공 여부, 실패 시 사유 문구). URL(키 포함)은 로그에 남기지 않는다."""
+                    url = register.build_personal_mcp_url(rag_key)
+                    result_entry.config(state="normal")
+                    result_entry.delete(0, "end")
+                    result_entry.insert(0, url)
+                    result_entry.config(state="readonly")
+                    copy_button.config(state="normal")
+                    saved_ok = register.save_mcp_urls(url, register.MCP_URL_SHARED, register.MCP_URL_PROPOSAL)
+                    if saved_ok:
+                        fail_note = ""
+                    elif register.CONFIG_READ_FAILED:
+                        fail_note = "config.json을 읽지 못한 상태라 파일에는 저장 안 됨"
+                    else:
+                        fail_note = "config.json 저장 실패: %s" % register.CONFIG_LAST_WRITE_ERROR
+                    # 사용자 요청: "키 발급이 정상적으로 완료되면 새로고침해서 접속해" -
+                    # register.save_mcp_urls()가 register.MCP_URL 전역값은 즉시 갱신하지만,
+                    # 상단 "개인키" 상태 표시줄은 시작할 때 한 번만 확인하고는 자동으로 다시
+                    # 확인하지 않아서 발급 직후에도 예전 상태로 남아있었다 - Qdrant 저장소
+                    # 탭 저장 때와 동일하게, 키를 받으면 바로 재확인해서 갱신한다.
+                    self.personal_key_status_label.config(text="개인키: 확인 중...", fg="#888888")
+                    threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
+                    return saved_ok, fail_note
+
                 def apply():
                     issue_button.config(state="normal")
                     regen_button.config(state="normal")
-                    if result.get("ok"):
-                        rag_key = result["rag_key"]
-                        url = f"{register.SELF_SERVICE_BASE_URL}/mcp?key={rag_key}"
-                        result_entry.config(state="normal")
-                        result_entry.delete(0, "end")
-                        result_entry.insert(0, url)
-                        result_entry.config(state="readonly")
-                        copy_button.config(state="normal")
-                        saved_ok = register.save_mcp_urls(url, register.MCP_URL_SHARED, register.MCP_URL_PROPOSAL)
+                    if (not result.get("ok") and result.get("reason") == "already_registered"
+                            and result.get("rag_key")):
+                        # 이미 발급된 사용자 - 신서버는 본인 인증 후 기존 키를 함께 돌려준다.
+                        # 사용자 결정: 신규발급·재발급 성공 때와 똑같이 전체 URL을 표시하고
+                        # config.json에 자동 저장한 뒤 상단 키 상태를 재확인한다(키 자체는 불변).
+                        user_name = result.get("user_name", "")
+                        saved_ok, fail_note = show_and_save_url(result["rag_key"])
+                        if saved_ok:
+                            status_var.set(
+                                f"{user_name}님, 이미 발급된 키입니다. 아래 URL이 설정에 저장되었습니다"
+                                "(키는 바뀌지 않았습니다)."
+                            )
+                        else:
+                            status_var.set(
+                                f"{user_name}님, 이미 발급된 키입니다(키는 바뀌지 않았습니다). "
+                                f"이번 실행에만 적용됩니다({fail_note}) - 아래 URL을 복사해 두세요."
+                            )
+                        self.log(f"[개인인증키] 기존 키 확인 - {user_name}"
+                                 + ("" if saved_ok else " (설정 파일 저장 실패)"))
+                    elif result.get("ok") and result.get("rag_key"):
+                        user_name = result.get("user_name", "")
+                        saved_ok, fail_note = show_and_save_url(result["rag_key"])
                         if saved_ok:
                             saved_note = "개인 저장소 URL이 저장되었습니다."
-                        elif register.CONFIG_READ_FAILED:
-                            saved_note = "이번 실행에만 적용됩니다(config.json을 읽지 못한 상태라 파일에는 저장 안 됨)."
                         else:
-                            saved_note = "이번 실행에만 적용됩니다(config.json 저장 실패: %s)." % register.CONFIG_LAST_WRITE_ERROR
-                        status_var.set(f"{result.get('user_name', '')}님, {label} 완료 - {saved_note}")
-                        self.log(f"[개인인증키] {label} 완료 - {result.get('user_name', '')}")
-                        # 사용자 요청: "키 발급이 정상적으로 완료되면 새로고침해서 접속해" -
-                        # register.save_mcp_urls()가 register.MCP_URL 전역값은 즉시 갱신하지만,
-                        # 상단 "개인키" 상태 표시줄은 시작할 때 한 번만 확인하고는 자동으로 다시
-                        # 확인하지 않아서 발급 직후에도 예전 상태로 남아있었다 - Qdrant 저장소
-                        # 탭 저장 때와 동일하게, 발급 성공 시 새 키로 바로 재확인해서 갱신한다.
-                        self.personal_key_status_label.config(text="개인키: 확인 중...", fg="#888888")
-                        threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
+                            saved_note = f"이번 실행에만 적용됩니다({fail_note})."
+                        status_var.set(f"{user_name}님, {label} 완료 - {saved_note}")
+                        self.log(f"[개인인증키] {label} 완료 - {user_name}")
                     else:
                         # 버그 수정 - 실패 시 status_var만 바뀌고 app.log/운영로그 어디에도
                         # 안 남아서, 실사용 중 "서버 오류" 원인(HTTP 상태코드 등 detail)을
