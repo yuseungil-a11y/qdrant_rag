@@ -5,6 +5,43 @@
 - **minor**: 마이너 기능 변화
 - **patch**: 버그 수정
 
+## 4.1.0
+
+기능 추가 - 파일등록 "메타정보"에 사업명·프로젝트 코드.
+
+- **metadata 키**: `project_name`(사업명), `project_code`(프로젝트 코드). 빈 값이면 키 생략(`normalize_doc_meta`).
+  서버는 metadata를 그대로 저장하므로 서버 수정 없음.
+  - **공백 평탄화**: 두 값 모두 앞뒤 공백 제거와 함께 값 안의 줄바꿈·탭 등 연속 공백을 단일 공백으로 바꿔 저장
+    (`" ".join(value.split())`, `normalize_project_name`). 공백뿐인 값은 빈 값으로 보고 키 생략. 기존
+    `doc_type`/`biz_type`/`doc_version`은 회귀 범위를 줄이려 이번엔 기존 동작(앞뒤 strip만) 유지.
+  - **프로젝트 코드 정규화**(서버 4.15.0 설계에 맞춘): NFKC 변환(전각 숫자·영문·하이픈 → 반각) 후 대문자로 통일
+    (`normalize_project_code`). 예: `２６-prj-００４５` → `26-PRJ-0045`. 형식 강제는 여전히 없음(안내 문구에
+    `26-PRJ-0045` 예시만). 사업명은 대소문자·전각을 바꾸지 않음.
+- **UI**: 메타정보 맨 위에 한 행 추가 - "사업명:"(넓게) + "프로젝트 코드:"(고정 폭). 둘 다 입력 이력 Combobox
+  (기본 목록 없음, 태그와 같은 방식), 마우스휠 값 변경 방지 동일. 한 셀(1~4열)의 별도 프레임에 담아 아래 행의
+  열 너비(uniform)는 그대로 둠. 기존 문서유형/사업유형·작성날짜/버전·태그 행은 한 행씩 아래로.
+  탭 순서는 화면 순서대로 사업명 → 프로젝트 코드 → 문서유형 → 사업유형 …(위젯 생성 순서를 화면 순서로 맞추고
+  배치는 pack 호출 순서로 유지).
+- **이력·마지막 값**: `config.json`의 `project_name_history`/`project_code_history`(최근 20개),
+  `last_project_name`/`last_project_code`(기존 `last_doc_type`/`last_biz_type`과 같은 시점 - 드롭다운 선택,
+  등록 시작, 비우기 - 에 저장, 다음 실행 때 미리 채움). 이력은 `normalize_doc_meta` 결과를 쓰고, 마지막 값도
+  `save_last_doc_meta()`가 같은 규칙(사업명 평탄화, 코드 NFKC+대문자)으로 정규화해 저장 - 콤보 선택 경로에서도
+  이력과 같은 형태로 기억됨(입력칸에 보이는 값 자체는 바꾸지 않음). `save_last_doc_meta()`에 `project_name`/`project_code`
+  키워드 인자 추가(None이면 그 항목은 건드리지 않음). "비우기"·"입력 이력 지우기"(확인 문구 포함)에 반영.
+- **"메타정보 없음" 확인 대상 아님**(선택 항목) - 기존처럼 문서유형/사업유형만 확인.
+- **머리말**: 맨 앞에 `사업명: ...`, `코드: ...`(사업유형 `사업:`과 구분). 사업명 상한
+  `HEADER_PROJECT_NAME_MAX = 40`, 코드는 `HEADER_VALUE_MAX`(30). 머리말 전체 상한(300)·`_clip` 규칙 그대로라
+  본문 청크는 `HEADER_CHUNK_LIMIT`(900) 안에 듦. 두 항목만 입력해도 머리말이 붙고, 아무것도 입력하지 않으면
+  머리말 없음(기존 규칙).
+- **"적용 메타:" 로그**(`describe_doc_meta`)에 사업명·코드 표시.
+- 파일/폴더/드래그 앤 드롭/텍스트 붙여넣기 등록 모두 `_confirm_doc_meta()` → `normalize_doc_meta()` →
+  `file_doc_context`/`text_doc_context` 같은 경로라 동일하게 적용됨. 검색 결과 화면은 원래 메타정보를 표시하지
+  않아 변경 없음.
+- 시험: `tests/test_doc_meta_project.py`(30건 - normalize/describe/build_header/_make_doc_context·
+  file/text_doc_context, 코드 정규화(전각·소문자·혼합)·공백 평탄화·공백뿐인 값 생략, 이력·마지막 값 저장(정규화
+  값)·이력 지우기, config.json은 메모리로 대체), `tests/test_gui_doc_meta_tab_order.py`(2건 - `tk_focusNext`
+  순회로 탭 순서, 사업명 왼쪽·코드 오른쪽 배치 유지).
+
 ## 4.0.3
 
 버그 수정 - 4.0.2 QA 지적 사항(app.log 키 노출 외).

@@ -82,12 +82,13 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.0.3"
+APP_VERSION = "4.1.0"
 
 # "도움말 > 프로그램 이력"(사용자 요청)에 보여줄 버전별 한 줄 요약 - 최신 버전이 위로
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.1.0", "파일등록 \"메타정보\"에 사업명·프로젝트 코드 입력 추가(입력 이력 드롭다운, 마지막 입력값 기억, 본문 머리말·검색용 정보에 함께 저장, 프로젝트 코드는 전각·소문자를 반각 대문자로 통일)"),
     ("4.0.3", "로그 파일(app.log)에 개인 키가 든 서버 주소가 남던 문제 수정(HTTP 요청 기록·오류 기록의 키 가림), 오류 안내 창의 키 가림, 키 가림 규칙 보완(놓치던 표기는 가리고 monkey=·sort_key= 같은 일반 문구는 그대로), 업데이트 확인이 실패해도 새 버전 표시를 누르면 반응하도록 수정, 개인인증키 창 '복사'를 반복하면 문구가 계속 붙던 문제 수정, 키 상태를 다시 확인할 때 이전 툴팁 초기화·업데이트 확인 메뉴를 연달아 누를 때 진행 로그 중복 안내 생략, 예전 버전이 남긴 로그 파일(app.log·app.log.1 등)의 키도 시작 시 가림, 로그 기록 중 오류가 프로그램 동작에 영향을 주지 않도록 안전화"),
     ("4.0.2", "상단 키 상태 문구가 길면 새 버전 표시가 화면에서 사라져 업데이트를 시작할 수 없던 문제 수정(업데이트 표시를 둘째 줄로 옮기고, 키 상태는 짧게 표시·전체 사유는 툴팁), 도움말 > 업데이트 확인/설치 메뉴 추가, 화면·로그에 보이는 오류 문구의 키 값 가림, 개인인증키 창의 긴 실패 사유로 버튼이 잘리던 문제 수정"),
     ("4.0.1", "개인인증키 창에서 이미 발급된 사용자가 \"발급\"을 누르면 그룹웨어 인증 후 기존 개인 저장소 URL을 표시·복사하고 설정에 자동 저장(서버 4.14.1 이상 필요, 구서버는 기존 안내 유지), 키 비활성(key_inactive) 안내 추가 - 4.0.0 폴더형 사용자가 설치형으로 전환되는 첫 버전"),
@@ -984,47 +985,83 @@ class App:
             self._doc_meta_combos.append((combo, options_key, history_key))
             return var
 
-        self._doc_meta_combos: list[tuple[ttk.Combobox, str | None, str]] = []
-        self.doc_type_var = make_combo(
-            0, 0, "문서유형:", "doc_type_options", "doc_type_history", "last_doc_type")
-        self.biz_type_var = make_combo(
-            0, 2, "사업유형:", "biz_type_options", "biz_type_history", "last_biz_type")
+        def make_history_combo(parent_widget, var, history_key):
+            # 기본 목록 없이 입력 이력만 드롭다운에 보여주는 콤보(태그/사업명/프로젝트 코드)
+            combo = ttk.Combobox(parent_widget, textvariable=var, values=register.get_history(history_key), width=12)
+            combo.bind("<MouseWheel>", on_combo_wheel)
+            self._doc_meta_combos.append((combo, None, history_key))
+            return combo
 
-        tk.Label(frame, text="작성날짜:").grid(row=1, column=0, sticky="w", padx=(5, 4), pady=2)
+        def last_value(last_key):
+            last = register.CONFIG.get(last_key, "")
+            return last if isinstance(last, str) else ""
+
+        self._doc_meta_combos: list[tuple[ttk.Combobox, str | None, str]] = []
+        # 4.1.0: 사업명(넓게) + 프로젝트 코드 - 같은 사업 문서를 연속 등록하는 경우가 많아 마지막 값을
+        # 기억한다. 한 셀(1~4열)에 별도 프레임으로 담아 아래 행들의 열 너비(uniform)에 영향을 주지 않게 함.
+        tk.Label(frame, text="사업명:").grid(row=0, column=0, sticky="w", padx=(5, 4), pady=2)
+        project_cell = tk.Frame(frame)
+        project_cell.grid(row=0, column=1, columnspan=4, sticky="ew", padx=(0, 5), pady=2)
+        self.project_name_var = tk.StringVar(value=last_value("last_project_name"))
+        self.project_code_var = tk.StringVar(value=last_value("last_project_code"))
+        # 탭 순서는 위젯 생성 순서를 따르므로 화면 순서(사업명 → 프로젝트 코드)대로 생성하고, 배치는
+        # pack 호출 순서로 정한다(코드 칸을 먼저 오른쪽에 붙여야 창이 좁아져도 코드 칸이 남음).
+        project_name_combo = make_history_combo(project_cell, self.project_name_var, "project_name_history")
+        project_code_label = tk.Label(project_cell, text="프로젝트 코드:")
+        project_code_combo = make_history_combo(project_cell, self.project_code_var, "project_code_history")
+        project_code_combo.config(width=14)
+        project_code_combo.pack(side="right")
+        project_code_label.pack(side="right", padx=(8, 4))
+        project_name_combo.pack(side="left", fill="x", expand=True)
+        for combo in (project_name_combo, project_code_combo):
+            combo.bind("<<ComboboxSelected>>", lambda e: self._remember_doc_meta_choice())
+
+        self.doc_type_var = make_combo(
+            1, 0, "문서유형:", "doc_type_options", "doc_type_history", "last_doc_type")
+        self.biz_type_var = make_combo(
+            1, 2, "사업유형:", "biz_type_options", "biz_type_history", "last_biz_type")
+
+        tk.Label(frame, text="작성날짜:").grid(row=2, column=0, sticky="w", padx=(5, 4), pady=2)
         date_cell = tk.Frame(frame)
-        date_cell.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=2)
+        date_cell.grid(row=2, column=1, sticky="ew", padx=(0, 8), pady=2)
         self.doc_date_var = tk.StringVar()
         self._calendar_popup: _CalendarPopup | None = None
         self.calendar_button = tk.Button(date_cell, text="📅", command=self.open_calendar, pady=0)
         self.calendar_button.pack(side="right", padx=(3, 0))
         tk.Entry(date_cell, textvariable=self.doc_date_var, width=10).pack(side="left", fill="x", expand=True)
 
-        tk.Label(frame, text="버전:").grid(row=1, column=2, sticky="w", padx=(5, 4), pady=2)
+        tk.Label(frame, text="버전:").grid(row=2, column=2, sticky="w", padx=(5, 4), pady=2)
         self.doc_version_var = tk.StringVar()
         tk.Entry(frame, textvariable=self.doc_version_var, width=12).grid(
-            row=1, column=3, sticky="ew", padx=(0, 8), pady=2)
+            row=2, column=3, sticky="ew", padx=(0, 8), pady=2)
 
-        tk.Label(frame, text="태그:").grid(row=2, column=0, sticky="w", padx=(5, 4), pady=2)
+        tk.Label(frame, text="태그:").grid(row=3, column=0, sticky="w", padx=(5, 4), pady=2)
         self.doc_tags_var = tk.StringVar()
-        tags_combo = ttk.Combobox(
-            frame, textvariable=self.doc_tags_var, values=register.get_history("tags_history"), width=12)
-        tags_combo.grid(row=2, column=1, columnspan=3, sticky="ew", padx=(0, 8), pady=2)
-        tags_combo.bind("<MouseWheel>", on_combo_wheel)
-        self._doc_meta_combos.append((tags_combo, None, "tags_history"))
+        tags_combo = make_history_combo(frame, self.doc_tags_var, "tags_history")
+        tags_combo.grid(row=3, column=1, columnspan=3, sticky="ew", padx=(0, 8), pady=2)
         tk.Button(frame, text="비우기", command=self.clear_doc_meta).grid(
-            row=2, column=4, sticky="ew", padx=(0, 5), pady=2,
+            row=3, column=4, sticky="ew", padx=(0, 5), pady=2,
         )
         # 안내문과 버튼은 별도 프레임에 담아 위쪽 입력칸의 열 너비에 영향을 주지 않게 한다
         hint_row = tk.Frame(frame)
-        hint_row.grid(row=3, column=0, columnspan=5, sticky="ew", padx=5, pady=(0, 3))
-        tk.Button(hint_row, text="입력 이력 지우기", command=self.clear_doc_meta_history).pack(side="right")
-        tk.Label(
-            hint_row, text="작성날짜: YYYY-MM-DD (비우면 파일 수정일)  ·  태그: 쉼표로 구분",
-            fg="#666666", font=(KOREAN_FONT, 8), anchor="w",
-        ).pack(side="left")
+        hint_row.grid(row=4, column=0, columnspan=5, sticky="ew", padx=5, pady=(0, 3))
+        history_button = tk.Button(hint_row, text="입력 이력 지우기", command=self.clear_doc_meta_history)
+        history_button.pack(side="right")
+        hint_label = tk.Label(
+            hint_row,
+            text="작성날짜: YYYY-MM-DD (비우면 파일 수정일)  ·  태그: 쉼표로 구분  ·  코드 예: 26-PRJ-0045",
+            fg="#666666", font=(KOREAN_FONT, 8), anchor="w", justify="left",
+        )
+        hint_label.pack(side="left", fill="x", expand=True)
+        # 4.1.0: 안내문이 길어져 창 최소 폭에서 잘리지 않도록 남는 폭에 맞춰 줄바꿈한다
+        hint_row.bind("<Configure>", lambda e: hint_label.config(
+            wraplength=max(e.width - history_button.winfo_reqwidth() - 10, 150)))
 
     def _remember_doc_meta_choice(self):
-        register.save_last_doc_meta(self.doc_type_var.get().strip(), self.biz_type_var.get().strip())
+        register.save_last_doc_meta(
+            self.doc_type_var.get().strip(), self.biz_type_var.get().strip(),
+            project_name=self.project_name_var.get().strip(), project_code=self.project_code_var.get().strip(),
+        )
 
     def open_calendar(self):
         if self._calendar_popup is not None and self._calendar_popup.winfo_exists():
@@ -1041,7 +1078,8 @@ class App:
     def clear_doc_meta_history(self):
         if not messagebox.askyesno(
             "입력 이력 지우기",
-            "문서유형/사업유형/태그의 입력 이력을 모두 지울까요?\n(기본 목록은 유지됩니다)",
+            "사업명/프로젝트 코드/문서유형/사업유형/태그의 입력 이력을 모두 지울까요?\n"
+            "(문서유형/사업유형의 기본 목록은 유지되고, 지금 입력칸에 있는 값은 지우지 않습니다)",
         ):
             return
         register.clear_doc_meta_history()
@@ -1054,8 +1092,8 @@ class App:
         self._refresh_doc_meta_dropdowns()
 
     def clear_doc_meta(self):
-        for var in (self.doc_type_var, self.biz_type_var, self.doc_date_var,
-                    self.doc_version_var, self.doc_tags_var):
+        for var in (self.project_name_var, self.project_code_var, self.doc_type_var, self.biz_type_var,
+                    self.doc_date_var, self.doc_version_var, self.doc_tags_var):
             var.set("")
         self._remember_doc_meta_choice()
 
@@ -1063,6 +1101,8 @@ class App:
         """등록 시작 시점의 메타정보를 UI 스레드에서 읽는다. 작성날짜 형식이 틀렸거나
         사용자가 확인창에서 "아니오"를 고르면 None(=등록하지 않음)."""
         values = {
+            "project_name": self.project_name_var.get().strip(),
+            "project_code": self.project_code_var.get().strip(),
             "doc_type": self.doc_type_var.get().strip(),
             "biz_type": self.biz_type_var.get().strip(),
             "doc_date": self.doc_date_var.get().strip(),

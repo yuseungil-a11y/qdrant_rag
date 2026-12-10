@@ -167,9 +167,13 @@ DEFAULT_CONFIG = {
     "biz_type_options": DEFAULT_BIZ_TYPE_OPTIONS,  # 메타정보 "사업유형" 선택 목록
     "last_doc_type": "",  # GUI가 마지막 선택값을 기억하는 용도
     "last_biz_type": "",
+    "last_project_name": "",  # 4.1.0: 사업명/프로젝트 코드 - 같은 사업 문서를 연속 등록하는 경우가 많아 기억
+    "last_project_code": "",
     "doc_type_history": [],  # 실제 등록에 쓴 값(최근순) - 드롭다운에 기본 목록 뒤로 표시
     "biz_type_history": [],
     "tags_history": [],
+    "project_name_history": [],  # 4.1.0: 기본 목록 없이 이력만 드롭다운에 표시(태그와 같은 방식)
+    "project_code_history": [],
 }
 
 MAX_BASE64_IMAGE_BYTES = 5 * 1024 * 1024  # 이보다 큰 이미지는 용량 문제로 base64 저장 생략
@@ -543,9 +547,19 @@ def _update_config_values(values: dict) -> None:
         _log.warning("메타정보 입력값 저장 실패: %s", e)
 
 
-def save_last_doc_meta(doc_type: str, biz_type: str) -> None:
-    """문서유형/사업유형의 마지막 선택값을 config.json에 기억해둔다."""
-    _update_config_values({"last_doc_type": doc_type, "last_biz_type": biz_type})
+def save_last_doc_meta(
+    doc_type: str, biz_type: str, project_name: str | None = None, project_code: str | None = None,
+) -> None:
+    """문서유형/사업유형(4.1.0부터 사업명/프로젝트 코드 포함)의 마지막 선택값을 config.json에
+    기억해둔다. project_name/project_code가 None이면 그 항목은 건드리지 않는다."""
+    values = {"last_doc_type": doc_type, "last_biz_type": biz_type}
+    # 등록 시 저장되는 이력(normalize_doc_meta 결과)과 같은 형태로 기억한다 - 콤보 선택/비우기로
+    # 저장될 때도 다음 실행에 정규화된 값으로 시작하게 함
+    if project_name is not None:
+        values["last_project_name"] = normalize_project_name(project_name)
+    if project_code is not None:
+        values["last_project_code"] = normalize_project_code(project_code)
+    _update_config_values(values)
 
 
 HISTORY_LIMIT = 20  # 항목별로 기억하는 사용자 입력값 개수
@@ -571,6 +585,8 @@ def record_doc_meta_history(doc_meta: dict) -> None:
         ("doc_type_history", doc_meta.get("doc_type"), get_option_list("doc_type_options")),
         ("biz_type_history", doc_meta.get("biz_type"), get_option_list("biz_type_options")),
         ("tags_history", ", ".join(doc_meta.get("tags", [])), []),
+        ("project_name_history", doc_meta.get("project_name"), []),
+        ("project_code_history", doc_meta.get("project_code"), []),
     ):
         if value and value not in base:
             values[history_key] = [value] + [v for v in get_history(history_key) if v != value][:HISTORY_LIMIT - 1]
@@ -579,7 +595,10 @@ def record_doc_meta_history(doc_meta: dict) -> None:
 
 
 def clear_doc_meta_history() -> None:
-    _update_config_values({"doc_type_history": [], "biz_type_history": [], "tags_history": []})
+    _update_config_values({
+        "doc_type_history": [], "biz_type_history": [], "tags_history": [],
+        "project_name_history": [], "project_code_history": [],
+    })
 
 
 def check_key_status(mcp_url: str, timeout: float = 5.0) -> dict:
@@ -1497,7 +1516,7 @@ async def _store_in_batches(
 
 
 # ---------------------------------------------------------------
-# 문서 메타정보 (doc_type/biz_type/doc_date/doc_version/tags + 자동 항목)
+# 문서 메타정보 (project_name/project_code/doc_type/biz_type/doc_date/doc_version/tags + 자동 항목)
 # ---------------------------------------------------------------
 # 머리말을 붙인 청크는 "머리말 + 줄바꿈 + 본문"이 이 글자 수 이내가 되도록 본문을 더 잘게
 # 자른다(임베딩 모델의 512토큰 제한). 머리말이 없으면 기존 CHUNK_SIZE를 그대로 쓴다.
@@ -1505,6 +1524,7 @@ HEADER_CHUNK_LIMIT = 900
 # 비정상적으로 긴 입력이 본문 청크 크기를 망가뜨리지 않도록 하는 머리말 상한
 # (metadata에는 입력값을 자르지 않고 그대로 저장한다)
 HEADER_VALUE_MAX = 30
+HEADER_PROJECT_NAME_MAX = 40  # 4.1.0: 사업명은 길 수 있어 다른 단일 값보다 조금 넓게
 HEADER_TAGS_MAX = 100
 HEADER_TITLE_MAX = 80
 HEADER_MAX = 300
@@ -1523,14 +1543,31 @@ def is_valid_doc_date(value: str) -> bool:
     return True
 
 
+def normalize_project_name(value) -> str:
+    """사업명: 앞뒤 공백을 없애고 값 안의 줄바꿈·탭 등 연속 공백을 단일 공백으로 평탄화한다."""
+    return " ".join(str(value or "").split())
+
+
+def normalize_project_code(value) -> str:
+    """프로젝트 코드: 서버(4.15.0) 설계에 맞춘 규칙 - NFKC 변환(전각 숫자·영문 → 반각) 후 공백을
+    평탄화하고 대문자로 통일한다. 예: "２６-prj-００４５" → "26-PRJ-0045". 형식은 강제하지 않는다."""
+    return " ".join(unicodedata.normalize("NFKC", str(value or "")).split()).upper()
+
+
 def normalize_doc_meta(doc_meta: dict | None) -> dict:
     """사용자가 입력한 메타정보를 정리한다. 빈 항목은 키 자체를 넣지 않는다.
-    tags는 쉼표 구분 문자열이나 문자열 목록 모두 받아 목록으로 만든다."""
+    project_name/project_code는 값 안의 줄바꿈·탭을 단일 공백으로 평탄화하고, project_code는
+    NFKC 변환 후 대문자로 통일한다(normalize_project_code). tags는 쉼표 구분 문자열이나 문자열 목록 모두 받아 목록으로 만든다."""
     result: dict = {}
     if not doc_meta:
         return result
-    for key in ("doc_type", "biz_type", "doc_date", "doc_version"):
+    for key in ("project_name", "project_code", "doc_type", "biz_type", "doc_date", "doc_version"):
         value = str(doc_meta.get(key) or "").strip()
+        # 4.1.0: 사업명은 공백 평탄화, 프로젝트 코드는 NFKC+대문자+공백 평탄화(이력·last 값도 이 결과를 씀)
+        if key == "project_name":
+            value = normalize_project_name(value)
+        elif key == "project_code":
+            value = normalize_project_code(value)
         if value:
             result[key] = value
     if "doc_date" in result and not is_valid_doc_date(result["doc_date"]):
@@ -1546,8 +1583,8 @@ def normalize_doc_meta(doc_meta: dict | None) -> dict:
 
 def describe_doc_meta(user_meta: dict) -> str:
     """등록 시작 로그의 "적용 메타:" 뒤에 붙일 한 줄 요약 (user_meta는 normalize_doc_meta 결과)."""
-    labels = (("doc_type", "유형"), ("biz_type", "사업"), ("doc_date", "날짜"),
-              ("doc_version", "버전"), ("tags", "태그"))
+    labels = (("project_name", "사업명"), ("project_code", "코드"), ("doc_type", "유형"), ("biz_type", "사업"),
+              ("doc_date", "날짜"), ("doc_version", "버전"), ("tags", "태그"))
     parts = []
     for key, label in labels:
         if key in user_meta:
@@ -1570,6 +1607,12 @@ def build_header(user_meta: dict, doc_date: str, title: str) -> str:
     if not user_meta:
         return ""
     parts = []
+    # 4.1.0: 사업명/프로젝트 코드는 문서를 구분하는 가장 큰 단위라 맨 앞에 둔다(머리말이 HEADER_MAX로
+    # 잘릴 때도 뒤쪽 문서명부터 잘리고 이 둘은 남는다). "사업:"(사업유형)과 헷갈리지 않게 "사업명:"/"코드:".
+    if "project_name" in user_meta:
+        parts.append(f"사업명: {_clip(user_meta['project_name'], HEADER_PROJECT_NAME_MAX)}")
+    if "project_code" in user_meta:
+        parts.append(f"코드: {_clip(user_meta['project_code'], HEADER_VALUE_MAX)}")
     if "doc_type" in user_meta:
         parts.append(f"유형: {_clip(user_meta['doc_type'], HEADER_VALUE_MAX)}")
     if "biz_type" in user_meta:
