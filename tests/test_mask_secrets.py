@@ -77,6 +77,72 @@ class MaskSecretsTests(unittest.TestCase):
         self.assertNotIn(FAKE_KEY, register.describe_exception(group))
 
 
+
+class MaskSecretsExtendedTests(unittest.TestCase):
+    """4.0.3(QA m2·m3) - 4.0.2판이 놓치던 형태는 가리고, 일반 문구(과잉 가림 사례)는 그대로 둔다."""
+
+    LEAK_CASES = {
+        "대문자 KEY=": f"/mcp?KEY={FAKE_KEY}",
+        "= 앞뒤 공백": f"key = {FAKE_KEY}",
+        "= 뒤 공백": f"key= {FAKE_KEY}",
+        "큰따옴표 값": f'key="{FAKE_KEY}"',
+        "작은따옴표 값": f"key='{FAKE_KEY}'",
+        "파이썬 dict repr": f"{{'rag_key': '{FAKE_KEY}'}}",
+        "JSON": f'{{"key": "{FAKE_KEY}"}}',
+        "콜론": f"key:{FAKE_KEY}",
+        "x-api-key 헤더": f"x-api-key: {FAKE_KEY}",
+        "이중 인코딩 %253D": f"?key%253D{FAKE_KEY}",
+        "소문자 %3d": f"?key%3d{FAKE_KEY}",
+        "인코딩된 키 이름": f"?%6B%65%79%3D{FAKE_KEY}",
+        "이중 인코딩된 키 이름": f"%253F%256B%2565%2579%253D{FAKE_KEY}",
+        "인코딩된 ? 뒤": f"%3Fkey%3D{FAKE_KEY}",
+        "값 앞 줄바꿈": f"key=\n{FAKE_KEY}",
+        "httpx 로그": f'HTTP Request: POST https://h/mcp?key={FAKE_KEY} "HTTP/1.1 200 OK"',
+        "값 속 퍼센트 인코딩": f"key=ab%2Bcd{FAKE_KEY}",
+    }
+
+    def test_previously_missed_forms_are_masked(self):
+        for name, text in self.LEAK_CASES.items():
+            with self.subTest(name):
+                out = register.mask_secrets(text)
+                self.assertNotIn(FAKE_KEY, out)
+                self.assertIn("***", out)
+
+    def test_exact_outputs(self):
+        cases = {
+            f"key = {FAKE_KEY}": "key = ***",
+            f'key="{FAKE_KEY}"': 'key="***"',
+            f"key='{FAKE_KEY}'": "key='***'",
+            f"{{'rag_key': '{FAKE_KEY}'}}": "{'rag_key': '***'}",
+            f'{{"key": "{FAKE_KEY}"}}': '{"key": "***"}',
+            f"?key%253D{FAKE_KEY}&x=1": "?key%253D***&x=1",
+            f"?%6B%65%79%3D{FAKE_KEY}": "?%6B%65%79%3D***",
+            # 값 뒤 구분자 보존(QA m3)
+            f"[key={FAKE_KEY}]": "[key=***]",
+            f"key={FAKE_KEY}|x": "key=***|x",
+            f"key={FAKE_KEY};x": "key=***;x",
+            f"key={FAKE_KEY}%26b=2": "key=***%26b=2",
+            f"?key={FAKE_KEY}#frag": "?key=***#frag",
+            f"key={FAKE_KEY}\tz": "key=***\tz",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text):
+                self.assertEqual(register.mask_secrets(text), expected)
+
+    def test_ordinary_text_not_masked(self):
+        for text in ("monkey=banana 처리", "hotkey=Ctrl+S", "sort_key=name 정렬", "primary_key=id 컬럼",
+                     "검색어: turkey=3", "jockey=1", "keyword=도로공사", "keys=3", "keyboard: 1",
+                     "KeyError: 'x'", "청크 15개 key 없음", "key=", "key= 공백",
+                     "위키 업로드 완료: 문서 (https://wiki/index.php?title=A&action=edit)"):
+            with self.subTest(text):
+                self.assertEqual(register.mask_secrets(text), text)
+
+    def test_explicit_key_names_masked(self):
+        for name in ("rag_key", "api_key", "API-KEY", "access_key", "secret_key", "private_key", "auth_key"):
+            with self.subTest(name):
+                self.assertEqual(register.mask_secrets(f"{name}={FAKE_KEY}"), f"{name}=***")
+
+
 class CheckKeyStatusShortTests(unittest.TestCase):
     def test_url_missing(self):
         r = register.check_key_status("")

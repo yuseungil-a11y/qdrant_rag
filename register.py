@@ -175,18 +175,209 @@ DEFAULT_CONFIG = {
 MAX_BASE64_IMAGE_BYTES = 5 * 1024 * 1024  # 이보다 큰 이미지는 용량 문제로 base64 저장 생략
 
 
-# URL 쿼리의 key= 값(rag_key=, api_key= 등 이름이 key로 끝나는 파라미터 포함). 값은 다음
-# 구분자(&, 공백, 따옴표, 괄호, <>, #, 쉼표) 전까지. 퍼센트 인코딩된 "key%3D"도 같이 잡는다.
-_SECRET_QUERY_RE = re.compile(r"(?i)(key(?:=|%3D))[^&\s'\"<>()#,]+")
+# 4.0.3(QA m2·m3): 문자열 속 키 값(`key=<값>`류)을 가리는 정규식. 4.0.2판(단순 `key=`/`key%3D`)이 놓치던
+# 형태와 과잉으로 가리던 형태를 함께 보완했다.
+# - 키 이름: 단독 "key"(앞 글자가 영숫자/_가 아닐 때만 - monkey=, hotkey=, sort_key=, primary_key=, turkey= 는
+#   가리지 않음) 또는 명시적인 키 이름(rag_key, api_key, api-key, access_key, secret_key ...). 이름의 각 글자가
+#   퍼센트 인코딩(`%6B%65%79` = key, 이중 인코딩 `%256B`)돼 있어도 잡는다. 앞에 `%3F`(?)/`%26`(&) 같은 인코딩된
+#   구분자가 붙어 있어도 경계로 본다.
+# - 구분자: `=`, `:`(`key:v`, `{"key": "v"}`, `{'rag_key': 'v'}`), 퍼센트 인코딩(`%3D`, 이중 `%253D`, `%3A`).
+#   앞뒤 공백(`key = v`, `key= v`)과 이름 뒤 닫는 따옴표·값 앞 여는 따옴표(`key="v"`)를 허용한다.
+# - 값: URL 쿼리 값에 쓰이는 문자(영숫자, `-._~+/=`, 퍼센트 인코딩 `%XX` - 단 인코딩된 &·공백·따옴표·# 는 값의
+#   끝으로 본다)까지만 가린다 - 뒤따르는 `]`, `|`, `;`, `)`, `,`, 따옴표 등은 보존한다(`[key=abc]` -> `[key=***]`).
+#   값 문자가 하나도 없으면(`key=`, `key= 공백`) 건드리지 않는다.
+# 키 노출 방지가 우선이므로 애매한 경우(`key=value.txt`, `Primary key: id`)는 가리는 쪽을 택했다.
+def _enc_char_re(ch: str) -> str:
+    """키 이름 한 글자 - 그대로이거나 퍼센트 인코딩(%XX, 이중 인코딩 %25XX)된 형태."""
+    return "(?:%s|%%(?:25)*%02X)" % (re.escape(ch), ord(ch))
+
+
+def _enc_word_re(word: str) -> str:
+    return "".join(_enc_char_re(c) for c in word)
+
+
+_SECRET_KEY_PREFIXES = ("rag", "api", "access", "secret", "private", "auth", "mcp", "client", "personal",
+                        "shared", "proposal", "x_api", "x-api")
+_SECRET_NAME_RE = "(?:(?:%s)%s)?%s" % (
+    "|".join(_enc_word_re(p) for p in _SECRET_KEY_PREFIXES),
+    "(?:%s|%s)" % (_enc_char_re("_"), _enc_char_re("-")),
+    _enc_word_re("key"),
+)
+# 이름 앞 경계: 앞 글자가 영숫자/_가 아니거나, 바로 앞이 퍼센트 인코딩된 문자(%3F, %26, 이중 %253F 등)일 때.
+_SECRET_BOUNDARY_RE = r"(?:(?<=%[0-9A-Fa-f]{2})|(?<=%25[0-9A-Fa-f]{2})|(?<![A-Za-z0-9_]))"
+_SECRET_QUOTE_RE = r"""(?:["']|%(?:25)*2[27])"""
+_SECRET_SEP_RE = r"(?:=|:|%(?:25)*3[DA])"
+_SECRET_VALUE_RE = r"(?:[A-Za-z0-9\-._~+/=]|%(?!(?:25)*(?:2[02367]|3B))[0-9A-Fa-f]{2})+"
+_SECRET_QUERY_RE = re.compile(
+    r"(?i)(%s%s%s?\s*%s\s*%s?)%s" % (
+        _SECRET_BOUNDARY_RE, _SECRET_NAME_RE, _SECRET_QUOTE_RE, _SECRET_SEP_RE, _SECRET_QUOTE_RE, _SECRET_VALUE_RE,
+    )
+)
 
 
 def mask_secrets(text) -> str:
-    """화면/로그에 보여주기 전에 문자열 속 `key=<값>`을 `key=***`로 가린다(4.0.2, QA m2).
-    requests 예외 메시지에는 요청 URL(`.../mcp?key=<키>`)이 그대로 들어가 상단 상태 라벨·진행
-    로그에 키가 보이던 문제 대응 - 표시 직전에 이 함수를 거친다. None은 빈 문자열."""
+    """화면/로그에 보여주기 전에 문자열 속 `key=<값>`을 `key=***`로 가린다(4.0.2, QA m2 / 4.0.3에서 패턴 보완,
+    위 _SECRET_QUERY_RE 설명 참고). requests/httpx 예외 메시지·로그에는 요청 URL(`.../mcp?key=<키>`)이 그대로
+    들어가므로 화면 표시·app.log 기록 직전에 이 함수를 거친다. None은 빈 문자열."""
     if text is None:
         return ""
-    return _SECRET_QUERY_RE.sub(r"\1***", str(text))
+    return _SECRET_QUERY_RE.sub(lambda m: m.group(1) + "***", str(text))
+
+
+class SecretMaskingFilter(logging.Filter):
+    """4.0.3(QA M1): 로그 레코드가 핸들러에서 기록되기 전에 메시지·예외 트레이스백·stack_info의 키 값을 가린다.
+    레코드 자체를 고쳐 쓰므로(msg/args, exc_text, stack_info) 같은 레코드를 받는 다른 핸들러에도 가린 값이 간다.
+    핸들러 단위로 단다(로거 필터는 자식 로거에서 전파된 레코드에는 적용되지 않음). 항상 True(버리지 않음)."""
+
+    _exc_formatter = logging.Formatter()
+
+    # 4.0.3(QA m1): 필터는 Handler.handle()에서 emit()의 try 밖에서 불리므로, 여기서 예외가 나면 logger.info() 등을
+    # 부른 코드까지 전파된다. 각 단계를 감싸 절대 예외를 던지지 않고, 가릴 수 없는 값은 고정 문구로 바꾼다
+    # (원본을 그대로 두면 키가 남을 수 있으므로 "가리지 못한 원문"은 기록하지 않는다).
+    UNAVAILABLE_MESSAGE = "<log message unavailable>"
+    UNAVAILABLE_TRACEBACK = "<traceback unavailable>"
+    UNAVAILABLE_STACK = "<stack info unavailable>"
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            self._mask_record(record)
+        except Exception:
+            try:
+                record.msg, record.args = self.UNAVAILABLE_MESSAGE, None
+                record.exc_info, record.exc_text, record.stack_info = None, None, None
+            except Exception:
+                pass
+        return True
+
+    def _mask_record(self, record: logging.LogRecord) -> None:
+        try:
+            masked = mask_secrets(record.getMessage())
+        except Exception:
+            # getMessage() 실패(인자 개수 불일치, str() 실패 객체 등) - msg만이라도 가려 보고, 그것도 안 되면 고정 문구
+            try:
+                masked = mask_secrets(record.msg)
+            except Exception:
+                masked = self.UNAVAILABLE_MESSAGE
+        record.msg, record.args = masked, None
+        if record.exc_info and not record.exc_text:
+            try:
+                record.exc_text = self._exc_formatter.formatException(record.exc_info)
+            except Exception:
+                record.exc_text = self.UNAVAILABLE_TRACEBACK
+        if record.exc_text:
+            try:
+                record.exc_text = mask_secrets(record.exc_text)
+            except Exception:
+                record.exc_text = self.UNAVAILABLE_TRACEBACK
+        if record.stack_info:
+            try:
+                record.stack_info = mask_secrets(record.stack_info)
+            except Exception:
+                record.stack_info = self.UNAVAILABLE_STACK
+
+
+class SecretMaskingFormatter(logging.Formatter):
+    """4.0.3(QA M1): format() 결과 전체(메시지 + formatException 트레이스백 + stack_info)를 마지막에 한 번 더
+    가린다 - 필터를 거치지 않은 경로(포맷 중 생성되는 문자열 등)까지 막는 최종 방어선."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return mask_secrets(super().format(record))
+
+
+# URL(키 포함)을 요청마다 INFO로 남기는 HTTP 라이브러리 로거 - app.log에 남길 이유가 없어 WARNING 이상만.
+_NOISY_HTTP_LOGGERS = ("httpx", "httpx2", "httpcore", "httpcore2")
+
+
+def install_log_secret_masking(logger: logging.Logger | None = None) -> None:
+    """4.0.3(QA M1): logger(기본 루트 로거)에 붙은 모든 핸들러에 SecretMaskingFilter를 달고(이미 있으면 생략),
+    HTTP 라이브러리 로거 수준을 WARNING으로 올린다. 핸들러를 추가한 뒤에 호출할 것."""
+    logger = logger or logging.getLogger()
+    for handler in logger.handlers:
+        if not any(isinstance(f, SecretMaskingFilter) for f in handler.filters):
+            handler.addFilter(SecretMaskingFilter())
+    for name in _NOISY_HTTP_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+APP_LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+
+
+def _app_log_files(log_path: Path) -> list[Path]:
+    """log_path(app.log)와 회전 백업(app.log.1, app.log.2 ...) - 같은 폴더의 다른 파일(임시 파일 등)은 제외."""
+    pattern = re.compile(r"^%s(?:\.\d+)?$" % re.escape(log_path.name))
+    try:
+        return sorted(p for p in log_path.parent.iterdir() if pattern.match(p.name) and p.is_file())
+    except OSError:
+        return []
+
+
+def _sanitize_log_file(path: Path, cutoff: datetime | None) -> bool:
+    """로그 파일 하나를 줄 단위로 읽어(큰 파일도 스트리밍) cutoff보다 오래된 블록은 버리고 남는 줄은
+    mask_secrets()로 가려 같은 폴더의 임시 파일에 쓴 뒤, 내용이 바뀐 경우에만 os.replace로 원자적으로 교체한다.
+    각 줄은 "YYYY-MM-DD HH:MM:SS,fff [LEVEL] ..."로 시작하며, 타임스탬프 없는 후속 줄(트레이스백 등)은 직전 줄의
+    판정을 따른다. 교체했으면 True. 실패하면 예외(호출 측에서 잡음) - 임시 파일은 지운다."""
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp = Path(tmp_name)
+    changed = False
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as out, \
+                open(path, "r", encoding="utf-8", errors="replace", newline="") as src:
+            keep_current_block = True
+            for line in src:
+                if cutoff is not None:
+                    try:
+                        keep_current_block = datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S,%f") >= cutoff
+                    except ValueError:
+                        pass  # 타임스탬프 없는 후속 줄 - 직전 판정을 그대로 이어감
+                if not keep_current_block:
+                    changed = True
+                    continue
+                masked = mask_secrets(line)
+                if masked != line:
+                    changed = True
+                out.write(masked)
+        if changed:
+            os.replace(tmp, path)
+        return changed
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def prepare_app_log_files(log_path: Path, max_age_days: int | None = 7) -> None:
+    """앱 시작 시 1회, 로그 핸들러를 달기 전에 app.log와 회전 백업(app.log.N) 각각을 정리한다(4.0.3, QA m2):
+    max_age_days(기본 1주일)보다 오래된 줄 삭제 + 남는 줄의 키 값 가림(업그레이드 전 버전이 남긴 키 포함).
+    내용이 바뀐 파일만 원자적으로 교체한다. 파일별로 실패해도 넘어가며 예외를 던지지 않는다(앱 시작을 막지 않음)."""
+    try:
+        cutoff = None
+        if max_age_days is not None:
+            from datetime import timedelta
+            cutoff = datetime.now() - timedelta(days=max_age_days)
+        files = _app_log_files(log_path)
+    except Exception:
+        return
+    for path in files:
+        try:
+            _sanitize_log_file(path, cutoff)
+        except Exception:
+            pass  # 잠긴 파일(다른 인스턴스) 등 - 정리 실패해도 앱 실행을 막을 이유는 아님
+
+
+def configure_app_logging(log_path: Path, max_bytes: int = 2_000_000, backup_count: int = 2) -> logging.Handler:
+    """gui.py가 쓰는 app.log 구성(4.0.3에서 gui.py 모듈 최상위 코드를 옮겨 옴 - 시험에서 같은 구성을 재현하려고).
+    루트 로거에 회전 파일 핸들러(키 가림 Formatter)를 달고 수준을 INFO로, 모든 루트 핸들러에 키 가림 필터를 단다.
+    만든 핸들러를 돌려준다(실패하면 예외 - 호출 측에서 잡음)."""
+    from logging.handlers import RotatingFileHandler
+    handler = RotatingFileHandler(log_path, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8")
+    handler.setFormatter(SecretMaskingFormatter(APP_LOG_FORMAT))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+    install_log_secret_masking(root)
+    return handler
 
 
 def describe_exception(exc: BaseException) -> str:

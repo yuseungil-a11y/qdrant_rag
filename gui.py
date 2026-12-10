@@ -50,7 +50,6 @@ import wiki_upload
 # 없어(sys.stderr가 devnull) 조용히 사라지던 예외들까지 잡아서 기록한다.
 import datetime as _dt
 import logging as _logging
-from logging.handlers import RotatingFileHandler as _RotatingFileHandler
 
 
 def _prune_old_app_log(log_path: Path, max_age_days: int = 7) -> None:
@@ -58,45 +57,38 @@ def _prune_old_app_log(log_path: Path, max_age_days: int = 7) -> None:
     (사용자 요청: "log는 프로그램 실행할때 검사해서 1주일이전 로그는 자동 삭제해").
     RotatingFileHandler의 크기 기반 회전(2MB)과는 별개로 날짜 기준 정리를 추가한 것 -
     사용량이 적어 2MB를 채 못 채우는 경우에도 오래된 기록이 무한정 쌓이지 않게 함.
-    각 줄은 "YYYY-MM-DD HH:MM:SS,fff [LEVEL] ..." 형식으로 시작하는데(아래 Formatter
-    참고), 트레이스백처럼 타임스탬프 없이 이어지는 줄은 직전 줄의 판정을 그대로 따른다."""
-    if not log_path.exists():
-        return
+    4.0.3(QA m2): register.prepare_app_log_files()로 옮겨, app.log뿐 아니라 회전 백업(app.log.1, app.log.2 ...)
+    까지 각각 정리하고 남는 줄의 키 값도 가린다(업그레이드 전 버전이 남긴 키 정리). 줄 단위 스트리밍,
+    내용이 바뀐 파일만 임시 파일 -> os.replace로 원자적 교체, 실패해도 예외 없음(앱 실행을 막지 않음)."""
     try:
-        cutoff = _dt.datetime.now() - _dt.timedelta(days=max_age_days)
-        lines = log_path.read_text(encoding="utf-8", errors="ignore").splitlines(keepends=True)
-        kept = []
-        keep_current_block = True
-        for line in lines:
-            try:
-                ts = _dt.datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S,%f")
-                keep_current_block = ts >= cutoff
-            except ValueError:
-                pass  # 타임스탬프 없는 후속 줄(트레이스백 등) - 직전 판정을 그대로 이어감
-            if keep_current_block:
-                kept.append(line)
-        log_path.write_text("".join(kept), encoding="utf-8")
+        register.prepare_app_log_files(log_path, max_age_days=max_age_days)
     except Exception:
         pass  # 정리 실패해도 앱 실행 자체를 막을 이유는 아님
 
 
 _log_path = register.SCRIPT_DIR / "app.log"
 _prune_old_app_log(_log_path)
+# 4.0.3(QA M1): 구성은 register.configure_app_logging()으로 옮겼다 - 파일 핸들러 Formatter와 루트 로거의 모든
+# 핸들러에 키 가림(register.mask_secrets)을 적용하고, 요청 URL(키 포함)을 INFO로 남기던 httpx/httpx2/httpcore
+# 로거는 WARNING 이상만 남긴다(예전엔 app.log에 "HTTP Request: POST https://.../mcp?key=<키>"와 예외
+# 트레이스백 속 키가 그대로 남았음).
 try:
-    _log_handler = _RotatingFileHandler(_log_path, maxBytes=2_000_000, backupCount=2, encoding="utf-8")
-    _log_handler.setFormatter(_logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
-    _logging.getLogger().addHandler(_log_handler)
-    _logging.getLogger().setLevel(_logging.INFO)
+    register.configure_app_logging(_log_path)
 except Exception:
-    pass  # 로그 파일 자체를 못 만들어도 앱 실행을 막을 이유는 아님
+    # 로그 파일 자체를 못 만들어도 앱 실행을 막을 이유는 아님 - 다른 핸들러가 있을 수 있으니 가림만은 적용
+    try:
+        register.install_log_secret_masking()
+    except Exception:
+        pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.0.2"
+APP_VERSION = "4.0.3"
 
 # "도움말 > 프로그램 이력"(사용자 요청)에 보여줄 버전별 한 줄 요약 - 최신 버전이 위로
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.0.3", "로그 파일(app.log)에 개인 키가 든 서버 주소가 남던 문제 수정(HTTP 요청 기록·오류 기록의 키 가림), 오류 안내 창의 키 가림, 키 가림 규칙 보완(놓치던 표기는 가리고 monkey=·sort_key= 같은 일반 문구는 그대로), 업데이트 확인이 실패해도 새 버전 표시를 누르면 반응하도록 수정, 개인인증키 창 '복사'를 반복하면 문구가 계속 붙던 문제 수정, 키 상태를 다시 확인할 때 이전 툴팁 초기화·업데이트 확인 메뉴를 연달아 누를 때 진행 로그 중복 안내 생략, 예전 버전이 남긴 로그 파일(app.log·app.log.1 등)의 키도 시작 시 가림, 로그 기록 중 오류가 프로그램 동작에 영향을 주지 않도록 안전화"),
     ("4.0.2", "상단 키 상태 문구가 길면 새 버전 표시가 화면에서 사라져 업데이트를 시작할 수 없던 문제 수정(업데이트 표시를 둘째 줄로 옮기고, 키 상태는 짧게 표시·전체 사유는 툴팁), 도움말 > 업데이트 확인/설치 메뉴 추가, 화면·로그에 보이는 오류 문구의 키 값 가림, 개인인증키 창의 긴 실패 사유로 버튼이 잘리던 문제 수정"),
     ("4.0.1", "개인인증키 창에서 이미 발급된 사용자가 \"발급\"을 누르면 그룹웨어 인증 후 기존 개인 저장소 URL을 표시·복사하고 설정에 자동 저장(서버 4.14.1 이상 필요, 구서버는 기존 안내 유지), 키 비활성(key_inactive) 안내 추가 - 4.0.0 폴더형 사용자가 설치형으로 전환되는 첫 버전"),
     ("4.0.0", "Windows 설치 프로그램 방식으로 전환 - 자동 업데이트가 서명 확인된 설치 파일을 받아 실행(폴더형 4.0.0은 v4.0.1 이후 버전이 게시되면 그 업데이트 때 설치형으로 자동 전환, 설정 유지)"),
@@ -898,7 +890,7 @@ class App:
         if notice.get("detail"):
             self.log("[경고] " + notice["detail"].splitlines()[0])
         app_logger.warning("직전 자동 업데이트 실패 안내: %s", notice)
-        messagebox.showwarning("자동 업데이트 실패", message, parent=self.root)
+        messagebox.showwarning("자동 업데이트 실패", register.mask_secrets(message), parent=self.root)
 
     def _show_installer_failure_notice(self, notice: dict):
         """설치 프로그램 방식 업데이트가 끝나지 못하고 기존 버전이 다시 실행된 경우(시작 시 마커 판정).
@@ -914,7 +906,7 @@ class App:
         )
         self.log("[경고] 직전 자동 업데이트(설치 프로그램) 실패 - 설치 로그: %s" % (notice.get("log") or "(없음)"))
         app_logger.warning("직전 설치 프로그램 업데이트 실패 안내: %s", notice)
-        messagebox.showwarning("자동 업데이트 실패", message, parent=self.root)
+        messagebox.showwarning("자동 업데이트 실패", register.mask_secrets(message), parent=self.root)
 
     def _show_other_location_notice(self, install_state: dict):
         message = (
@@ -925,7 +917,7 @@ class App:
             % (install_state.get("app_dir"), install_state.get("registered_dir"))
         )
         self.log("[경고] 다른 위치에 설치형이 있어 이 폴더의 자동 업데이트를 중단합니다: %s" % install_state.get("registered_dir"))
-        messagebox.showwarning("다른 위치에 설치됨", message, parent=self.root)
+        messagebox.showwarning("다른 위치에 설치됨", register.mask_secrets(message), parent=self.root)
 
     def _show_bridge_notice(self):
         """폴더형(zip) 4.x 첫 실행 1회 안내 - 다음 자동 업데이트부터 설치형으로 바뀐다는 설명."""
@@ -1162,6 +1154,14 @@ class App:
                                              "#888888", "전략기획실 저장소 URL이 설정되지 않았습니다(필수 아님, 설정에서 입력)."),
             )
 
+    def _mark_key_status_checking(self, *labels: str):
+        """4.0.3(QA m7): 키 상태 라벨을 '확인 중...'으로 되돌릴 때 툴팁(직전 결과의 전체 사유)도 함께 비운다 -
+        예전엔 라벨만 바뀌어 '확인 중...' 위에 마우스를 올리면 이전 실패 사유가 그대로 보였다."""
+        widgets = {"개인": self.personal_key_status_label, "공용": self.shared_key_status_label,
+                   "전략기획실": self.proposal_key_status_label}
+        for label in labels:
+            self._set_key_status(label, widgets[label], f"{label}키: 확인 중...", "#888888", "")
+
     def _set_key_status(self, label: str, status_widget: tk.Label, text: str, fg: str, tooltip: str):
         """상단 키 상태 라벨 갱신(메인 스레드에서 호출). 라벨에는 짧은 문구만, 전체 사유는 툴팁으로."""
         status_widget.config(text=text, fg=fg)
@@ -1218,11 +1218,22 @@ class App:
     def _show_app_update_indicator(self, result: dict):
         if self.busy and getattr(self, "_app_update_in_progress", False):
             return  # 설치 진행 중에는 확인 결과로 계획/라벨을 바꾸지 않는다
+        if not result["ok"]:
+            app_logger.info("업데이트 확인: 대상 아님/실패 - %s", register.mask_secrets(result.get("message")))
+            # 4.0.3(QA m4): 예전엔 확인이 한 번 실패하면(일시적 네트워크 오류 등) 저장된 manifest entry만 None이
+            # 되고 상단 '새 버전' 표시·깜박임은 남아, 눌러도 아무 반응이 없었다. 직전에 성공한 확인 결과가 있으면
+            # 그대로 유지하고(표시도 그대로 - 클릭하면 그 결과로 설치 진행, 설치 파일은 받을 때 서명·해시를 다시
+            # 검증함), 성공한 적이 없으면 표시·깜박임을 함께 정리한다.
+            previous = getattr(self, "_app_update_result", None) or {}
+            if previous.get("ok"):
+                return
+            self._app_update_manifest_entry = None
+            self._app_update_result = result
+            self._start_app_update_blink(False)
+            self.app_update_label.config(text="", fg="#888888")
+            return  # 대상이 아니거나(다른 OS/소스 실행) 확인 실패 - 메인 화면은 조용히 넘어감
         self._app_update_manifest_entry = result.get("manifest_entry")
         self._app_update_result = result
-        if not result["ok"]:
-            app_logger.info("업데이트 확인: 대상 아님/실패 - %s", result.get("message"))
-            return  # 대상이 아니거나(다른 OS/소스 실행) 확인 실패 - 메인 화면은 조용히 넘어감
         app_logger.info("업데이트 확인: %s (현재 v%s, 방법=%s, 설치상태=%s)", result.get("message"), APP_VERSION,
                         result.get("method"), result.get("install_state"))
         if result.get("blocked"):
@@ -1263,12 +1274,24 @@ class App:
         self.app_update_label.config(fg=self._APP_UPDATE_BLINK_COLORS[self._app_update_blink_idx])
         self.root.after(500, self._animate_app_update_blink)
 
-    def _on_click_app_update_label(self):
+    def _on_click_app_update_label(self, rechecked: bool = False):
+        """상단 업데이트 표시 클릭. rechecked=True는 방금 다시 확인한 결과로 불린 경우(메뉴/재확인 경로)."""
         result = getattr(self, "_app_update_result", None) or {}
         if result.get("blocked"):
-            messagebox.showwarning("자동 업데이트 중단", result["blocked"], parent=self.root)
+            messagebox.showwarning("자동 업데이트 중단", register.mask_secrets(result["blocked"]), parent=self.root)
             return
         if not self._app_update_manifest_entry or not result.get("update_available"):
+            # 4.0.3(QA m4): 표시가 보이는데 눌러도 아무 반응이 없던 문제 - 저장된 업데이트 정보가 없으면 지금 다시
+            # 확인하고 결과를 안내한다(메뉴 '업데이트 확인/설치'와 같은 흐름). 표시가 비어 있으면(누를 것이 없음)
+            # 그대로 둔다. 방금 다시 확인했는데도 정보가 없으면 안내 창으로 알린다(재확인 반복 방지).
+            if rechecked:
+                messagebox.showinfo(
+                    "업데이트 확인/설치",
+                    "새 버전 정보를 확인하지 못했습니다. 잠시 후 도움말 > 업데이트 확인/설치로 다시 시도하세요.",
+                    parent=self.root,
+                )
+            elif self.app_update_label.cget("text"):
+                self._on_menu_check_app_update()
             return
         if self.busy:
             self.log("[알림] 이미 처리 중입니다. 완료 후 다시 시도하세요.")
@@ -1300,6 +1323,8 @@ class App:
         self.app_update_label.config(text="다운로드 중...", fg="#888888")
         threading.Thread(target=self._run_app_update_install, daemon=True).start()
 
+    _APP_UPDATE_MENU_LOG_INTERVAL_S = 30.0
+
     def _on_menu_check_app_update(self):
         """도움말 > 업데이트 확인/설치(4.0.2) - 상단 업데이트 표시의 대체 진입 경로. 지금 바로 새 버전을
         다시 확인하고, 새 버전이 있으면 상단 표시 클릭과 같은 흐름(_on_click_app_update_label)으로
@@ -1310,7 +1335,11 @@ class App:
         if getattr(self, "_app_update_menu_checking", False):
             return  # 확인 중 메뉴를 또 누름 - 결과가 곧 표시됨
         self._app_update_menu_checking = True
-        self.log("[안내] 업데이트 확인 중...")
+        # 4.0.3(QA m7): 짧은 시간에 반복해서 누르면 같은 안내가 진행 로그에 연달아 쌓였다 - 30초 안의 반복은 생략.
+        now = time.monotonic()
+        if now - getattr(self, "_app_update_menu_last_log", -1e9) >= self._APP_UPDATE_MENU_LOG_INTERVAL_S:
+            self._app_update_menu_last_log = now
+            self.log("[안내] 업데이트 확인 중...")
 
         def worker():
             try:
@@ -1330,13 +1359,15 @@ class App:
             return
         self._show_app_update_indicator(result)  # 상단 표시·저장된 결과도 함께 최신으로
         if result.get("ok") and result.get("blocked"):
-            messagebox.showwarning("자동 업데이트 중단", result["blocked"], parent=self.root)
+            messagebox.showwarning("자동 업데이트 중단", register.mask_secrets(result["blocked"]), parent=self.root)
         elif not result.get("ok"):
-            messagebox.showinfo(
-                "업데이트 확인/설치",
-                "업데이트를 확인하지 못했습니다.\n\n%s" % register.mask_secrets(result.get("message") or "알 수 없는 이유"),
-                parent=self.root,
-            )
+            message = "업데이트를 확인하지 못했습니다.\n\n%s" % register.mask_secrets(result.get("message") or "알 수 없는 이유")
+            kept = getattr(self, "_app_update_result", None) or {}
+            if kept.get("ok") and kept.get("update_available") and self._app_update_manifest_entry:
+                # 4.0.3(QA m4): 직전에 확인된 새 버전 정보는 유지된다 - 그걸로 설치할 수 있음을 알린다.
+                message += ("\n\n직전에 확인된 새 버전(v%s) 정보는 유지됩니다. 상단 '새 버전 있음' 표시를 눌러 "
+                            "설치할 수 있습니다." % kept.get("latest_version"))
+            messagebox.showinfo("업데이트 확인/설치", message, parent=self.root)
         elif result.get("update_available"):
             if self.busy:
                 messagebox.showinfo(
@@ -1345,7 +1376,7 @@ class App:
                     "작업이 끝난 뒤 다시 시도하세요.", parent=self.root,
                 )
                 return
-            self._on_click_app_update_label()
+            self._on_click_app_update_label(rechecked=True)
         else:
             messagebox.showinfo("업데이트 확인/설치", f"최신 버전입니다 (v{APP_VERSION}).", parent=self.root)
 
@@ -1369,7 +1400,9 @@ class App:
             # console=False라 sys.stderr가 devnull로 가서 조용히 사라졌을 예외까지 잡음
             # (2026-09-06, 배치 스크립트 로그조차 안 남는 실사용 사례가 반복 보고돼 추가).
             app_logger.exception("자기업데이트 설치 실패(다운로드/압축해제/배치 준비 단계)")
-            err_msg = str(e)  # except 블록이 끝나면 e가 지워져 lambda에서 참조하면 NameError
+            # except 블록이 끝나면 e가 지워져 lambda에서 참조하면 NameError. 4.0.3(QA m1): 다운로드 URL 등에 키가
+            # 섞일 수 있어 화면(진행 로그·안내 창)에 넘기기 전에 가린다.
+            err_msg = register.mask_secrets(e)
             self.root.after(0, lambda: self._show_app_update_install_result(False, err_msg))
             return
 
@@ -1379,6 +1412,7 @@ class App:
         if success:
             return
         self.app_update_label.config(text="▲ 업데이트 설치 실패 (클릭해서 재시도)", fg="#c0392b")
+        error = register.mask_secrets(error)
         self.log(f"[오류] 자동 업데이트 설치 실패: {error}")
         messagebox.showwarning("자동 업데이트 실패", f"자동 업데이트를 시작하지 못했습니다.\n\n{error}", parent=self.root)
 
@@ -1523,9 +1557,7 @@ class App:
             # 상단 "개인키/공용키/제안서키" 상태 표시줄은 시작할 때 한 번만 확인하고는 자동으로
             # 다시 확인하지 않아서, 저장 직후에는 여전히 예전 상태(또는 "미설정")로 남아있어
             # 마치 재시작해야만 반영되는 것처럼 보였다 - 저장 성공 시 바로 재확인해서 갱신한다.
-            self.personal_key_status_label.config(text="개인키: 확인 중...", fg="#888888")
-            self.shared_key_status_label.config(text="공용키: 확인 중...", fg="#888888")
-            self.proposal_key_status_label.config(text="전략기획실키: 확인 중...", fg="#888888")
+            self._mark_key_status_checking("개인", "공용", "전략기획실")
             threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
 
         tk.Button(qdrant_tab, text="저장", command=save_qdrant_urls).pack(anchor="e", padx=10, pady=(4, 10))
@@ -1837,7 +1869,9 @@ class App:
         try:
             mcp_config_helper.download_server_update(manifest_entry, exe_path)
         except Exception as e:
-            err_msg = str(e)  # except 블록이 끝나면 e가 지워져 lambda에서 참조하면 NameError
+            # except 블록이 끝나면 e가 지워져 lambda에서 참조하면 NameError. 4.0.3(QA m1): 다운로드 URL 등에 키가
+            # 섞일 수 있어 화면(진행 로그·안내 창)에 넘기기 전에 가린다.
+            err_msg = register.mask_secrets(e)
             self.root.after(0, lambda: self._show_update_install_result(server_key, False, err_msg))
             return
         self.root.after(0, lambda: self._show_update_install_result(server_key, True, ""))
@@ -2398,10 +2432,35 @@ class App:
         result_entry = tk.Entry(result_row, state="readonly")
         result_entry.pack(side="left", fill="x", expand=True)
 
+        # 4.0.3(QA m6): 예전엔 누를 때마다 상태 문구 뒤에 " (복사됨)"이 계속 덧붙었다 - 한 번만 붙이고 잠시 뒤 원래
+        # 문구로 되돌린다(그 사이 상태 문구가 바뀌었으면 건드리지 않음).
+        copied_suffix = " (복사됨)"
+        copy_restore = {"after_id": None}
+
         def copy_result():
             self.root.clipboard_clear()
             self.root.clipboard_append(result_entry.get())
-            status_var.set(status_var.get() + " (복사됨)")
+            if copy_restore["after_id"] is not None:
+                try:
+                    win.after_cancel(copy_restore["after_id"])
+                except tk.TclError:
+                    pass
+            current = status_var.get()
+            base = current[:-len(copied_suffix)] if current.endswith(copied_suffix) else current
+            status_var.set(base + copied_suffix)
+
+            def restore():
+                copy_restore["after_id"] = None
+                try:
+                    if status_var.get() == base + copied_suffix:
+                        status_var.set(base)
+                except tk.TclError:
+                    pass  # 창이 이미 닫힘
+
+            try:
+                copy_restore["after_id"] = win.after(2000, restore)
+            except tk.TclError:
+                copy_restore["after_id"] = None
 
         copy_button = tk.Button(result_row, text="복사", command=copy_result, state="disabled")
         copy_button.pack(side="left", padx=(6, 0))
@@ -2465,7 +2524,7 @@ class App:
                     # 상단 "개인키" 상태 표시줄은 시작할 때 한 번만 확인하고는 자동으로 다시
                     # 확인하지 않아서 발급 직후에도 예전 상태로 남아있었다 - Qdrant 저장소
                     # 탭 저장 때와 동일하게, 키를 받으면 바로 재확인해서 갱신한다.
-                    self.personal_key_status_label.config(text="개인키: 확인 중...", fg="#888888")
+                    self._mark_key_status_checking("개인")
                     threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
                     return saved_ok, fail_note
 

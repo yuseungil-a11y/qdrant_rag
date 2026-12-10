@@ -5,6 +5,55 @@
 - **minor**: 마이너 기능 변화
 - **patch**: 버그 수정
 
+## 4.0.3
+
+버그 수정 - 4.0.2 QA 지적 사항(app.log 키 노출 외).
+
+- **app.log에 개인 키가 든 URL이 남던 문제(QA M1)**: (a) httpx/httpx2가 요청마다
+  `HTTP Request: POST https://.../mcp?key=<키>`를 INFO로 남기고, 루트 로거 INFO가 app.log로 가서 키가 그대로
+  기록됐다. (b) `app_logger.exception()`/`register._log.exception()` 트레이스백(예외 메시지 속 요청 URL)에도
+  키가 남았다. app.log 구성을 `register.configure_app_logging()`으로 옮기고(gui.py 최상위 코드 대체, 시험에서
+  같은 구성을 재현하려는 목적) 다음을 적용했다.
+  - 파일 핸들러 Formatter를 `register.SecretMaskingFormatter`로 - `format()` 결과 전체(메시지 +
+    `formatException` 트레이스백 + `stack_info`)를 `mask_secrets()`로 가린다.
+  - 루트 로거의 모든 핸들러에 `register.SecretMaskingFilter` - 레코드의 메시지(`getMessage()` 결과로 msg를
+    바꾸고 args 제거)·`exc_text`(exc_info를 포맷해 가림)·`stack_info`를 기록 전에 가린다(`install_log_secret_masking()`).
+  - `httpx`/`httpx2`/`httpcore`(+`httpcore2`) 로거 수준을 WARNING으로.
+  - 진행 로그(화면) 일괄 가림은 그대로 유지.
+- **오류 안내 창의 키 가림(QA m1)**: 업데이트 설치 실패 안내 창·진행 로그(`_show_app_update_install_result`,
+  예외 문자열을 `mask_secrets()`로), MCP 서버 업데이트 실패 사유, 직전 업데이트 실패/다른 위치 설치 안내 창,
+  자동 업데이트 중단 사유 창에 적용. 그 외 messagebox는 고정 문구만 사용함을 확인.
+- **키 가림 규칙 보완(QA m2·m3)**: `register._SECRET_QUERY_RE` 재작성.
+  - 새로 가리는 형태: `key = v`, `key= v`, `key="v"`, `key='v'`, `{'rag_key': 'v'}`, `{"key": "v"}`, `key:v`,
+    `x-api-key: v`, 이중 인코딩 `key%253D`, 퍼센트 인코딩된 키 이름 `%6B%65%79%3D`(이중 `%256B...`도),
+    인코딩된 구분자 뒤(`%3Fkey%3D`).
+  - 과잉 가림 축소: 단독 `key`는 앞 글자가 영숫자/`_`가 아닐 때만(`monkey=`, `hotkey=`, `sort_key=`,
+    `primary_key=`, `turkey=3`은 그대로), `rag_key`/`api_key`/`access_key`/`secret_key` 등 명시적 키 이름은 포함.
+    값은 URL 쿼리 값 문자(영숫자, `-._~+/=`, `%XX` - 인코딩된 `&`·공백·따옴표·`#`·`;`는 값의 끝)까지만 가려
+    뒤의 `]`, `|`, `;` 등은 보존(`[key=abc]` -> `[key=***]`). 값 문자가 없으면(`key=`, `key= 공백`) 그대로.
+  - 키 노출 방지가 우선이라 `key=value.txt`, `Primary key: id` 같은 애매한 경우는 가린다.
+- **업데이트 확인 실패 후 '새 버전' 표시가 반응하지 않던 문제(QA m4)**: 확인이 한 번 실패하면 manifest
+  entry만 None이 되고 표시·깜박임은 남아 눌러도 아무 반응이 없었다. 확인 실패 시 직전 성공 결과를 유지하고
+  (성공한 적이 없으면 표시·깜박임을 정리), 클릭 시 저장된 정보가 없으면 즉시 다시 확인해 결과를 안내한다
+  (메뉴 '업데이트 확인/설치'와 같은 흐름, 재확인 후에도 정보가 없으면 안내 창). 메뉴 확인이 실패했을 때
+  직전 새 버전 정보가 유지되면 그 사실을 안내 창에 덧붙인다.
+- **개인인증키 창 '복사' 반복(QA m6)**: 누를 때마다 " (복사됨)"이 계속 덧붙던 것을 한 번만 붙이고 2초 뒤 원래
+  문구로 되돌리도록(그 사이 문구가 바뀌었으면 그대로) 수정.
+- **키 상태 툴팁·로그 중복(QA m7)**: 키 상태 라벨을 '확인 중...'으로 되돌릴 때(설정 저장, 개인인증키
+  발급 후 재확인) 툴팁도 비운다(`_mark_key_status_checking`). 도움말 > 업데이트 확인/설치를 30초 안에 반복하면
+  진행 로그의 "[안내] 업데이트 확인 중..."을 다시 남기지 않는다.
+- **예전 로그 파일의 키 정리(QA 재검 m2)**: 업그레이드 전 버전이 남긴 `app.log`·`app.log.1`·`app.log.2`
+  등에 남은 키가 그대로였다. 시작 시 1회(로그 핸들러를 달기 전) `register.prepare_app_log_files()`가 각 파일을
+  줄 단위 스트리밍으로 읽어 7일 넘은 줄은 지우고(기존 `_prune_old_app_log`의 날짜 정리를 합침 - 이제 회전
+  백업에도 적용) 남는 줄은 `mask_secrets()`로 가린다. 내용이 바뀐 파일만 같은 폴더 임시 파일 -> `os.replace`로
+  원자적 교체, 인코딩 오류는 `errors="replace"`, 잠긴 파일 등 실패는 건너뛰고 앱 시작을 막지 않는다.
+- **로그 필터 예외 안전화(QA 재검 m1)**: `str()`이 실패하는 객체를 로그 메시지로 넘기면 `getMessage()` 실패 후
+  대체 경로(`mask_secrets(record.msg)`)에서 다시 예외가 나, 필터가 `emit()`의 try 밖에서 불리는 탓에
+  `logger.info()`를 부른 코드까지 예외가 전파됐다(4.0.2는 `handleError`가 삼킴). `SecretMaskingFilter.filter`의
+  각 단계를 감싸 절대 예외를 던지지 않게 했다 - 가릴 수 없는 메시지·트레이스백·stack_info는 원문 대신 고정
+  문구(`<log message unavailable>` 등)로 기록한다. `SecretMaskingFormatter`는 `emit()`의 try 안에서 불려
+  기존처럼 `handleError`로 처리되므로 그대로 둔다.
+
 ## 4.0.2
 
 버그 수정 - 상단 표시줄에서 새 버전 표시가 사라져 업데이트를 시작할 수 없던 문제(사용자 보고) 외.
