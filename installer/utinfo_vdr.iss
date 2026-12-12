@@ -1,4 +1,4 @@
-﻿; utinfo_vdr(유티정보 벡터 등록 프로그램) Windows 설치 프로그램 - Inno Setup 6 스크립트.
+﻿; utinfo_vdr(유티정보 AI Vector 등록 프로그램, 4.2.0 이전 표시 이름: 유티정보 벡터 등록 프로그램) Windows 설치 프로그램 - Inno Setup 6 스크립트.
 ;
 ; 빌드는 직접 ISCC를 돌리지 말고 tools\build_release.ps1을 쓸 것(Python 3.13 새 venv에서
 ; PyInstaller 빌드 -> dist\utinfo_vdr 구성 검사 -> 이 스크립트 컴파일 -> sha256 출력).
@@ -34,7 +34,10 @@
   #error DistDir가 정의되지 않았습니다. /DDistDir=<dist\utinfo_vdr 폴더> 로 넘기세요(tools\build_release.ps1 사용 권장).
 #endif
 
-#define AppName "유티정보 벡터 등록 프로그램"
+; 4.2.0: 표시 이름만 변경(시작 메뉴·바탕화면 바로가기·제거 목록·마법사 제목). AppId·설치 폴더·exe 이름·뮤텍스는 그대로.
+#define AppName "유티정보 AI Vector 등록 프로그램"
+; 4.2.0 이전 표시 이름 - 업그레이드할 때 이 이름으로 만들어 둔 바로가기를 정리한다(우리 exe를 가리킬 때만, [Code] 참고).
+#define OldAppName "유티정보 벡터 등록 프로그램"
 #define AppExe "utinfo_vdr.exe"
 ; gui.py의 CreateMutexW 이름과 정확히 같아야 한다(대소문자 구분).
 #define AppMutexName "UtinfoVDR_SingleInstance_Mutex"
@@ -280,12 +283,51 @@ begin
     Result := FmtMessage(CustomMessage('BadDirProgramFiles'), [WizardDirValue]);
 end;
 
+{ 4.2.0: 표시 이름 변경 후 업그레이드하면 이전 이름의 바로가기가 새 이름 바로가기와 함께 남는다.
+  이전 이름 바로가기 중 대상이 이 설치 폴더의 exe인 것만 지운다(다른 프로그램이나 사용자가 만든 같은 이름
+  바로가기는 건드리지 않음). 대상 확인(WScript.Shell)이 실패하면 지우지 않는다. }
+procedure RemoveOldNameShortcut(const LinkPath: String);
+var
+  Shell, Link: Variant;
+  Target, Expected: String;
+begin
+  if not FileExists(LinkPath) then
+    Exit;
+  Expected := ExpandConstant('{app}\' + AppExeName);
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(LinkPath);
+    Target := Link.TargetPath;
+  except
+    Log('이전 이름 바로가기 대상 확인 실패(그대로 둠): ' + LinkPath);
+    Exit;
+  end;
+  if CompareText(ToLongPath(Target), ToLongPath(Expected)) = 0 then
+  begin
+    if DeleteFile(LinkPath) then
+      Log('이전 이름 바로가기 삭제: ' + LinkPath)
+    else
+      Log('이전 이름 바로가기 삭제 실패: ' + LinkPath);
+  end
+  else
+    Log('이전 이름 바로가기의 대상이 이 설치가 아니어서 그대로 둠: ' + LinkPath);
+end;
+
+procedure RemoveOldNameShortcuts();
+begin
+  RemoveOldNameShortcut(TryExpand('{autoprograms}\{#OldAppName}.lnk'));
+  RemoveOldNameShortcut(TryExpand('{autodesktop}\{#OldAppName}.lnk'));
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
     InstallStarted := True
   else if CurStep = ssPostInstall then
+  begin
     InstallSucceeded := True;
+    RemoveOldNameShortcuts();
+  end;
 end;
 
 // 설치 대상 폴더: app 상수가 아직 정해지지 않았으면(초기화 단계 실패 - 예: 뮤텍스 대기 후 AppMutex 취소)

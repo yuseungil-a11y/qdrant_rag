@@ -36,9 +36,12 @@ try:
 except ImportError:
     DND_AVAILABLE = False
 
+import connect_help
 import mcp_config_helper
 import register
 import self_update
+import transfer_status
+import ui_theme
 import wiki_upload
 
 # 자기업데이트 실패 원인을 추적하려고 처음엔 %TEMP% 기준 배치 스크립트 로그만 뒀는데,
@@ -82,12 +85,16 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.1.0"
+APP_VERSION = "4.2.0"
+# 4.2.0: 사용자에게 보이는 프로그램 이름(창 제목·머리말·안내 창). 내부 식별자(exe 이름 utinfo_vdr, 설치 AppId,
+# 설정/로그 위치, 단일 실행 잠금 등)는 기존 설치·자동 업데이트 호환을 위해 바꾸지 않는다.
+APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 
 # "도움말 > 프로그램 이력"(사용자 요청)에 보여줄 버전별 한 줄 요약 - 최신 버전이 위로
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.2.0", "프로그램 이름을 \"유티정보 AI Vector 등록 프로그램\"으로 변경, 회사 색상·로고를 쓴 밝은 카드형 화면(작은 화면·큰 배율 대응), 데이터 송수신 시각화(단계·진행 막대·흐름 그림·파일별 상태·완료 요약·실패 원인), [업로드 중지](파일 안에서도 멈춤, 결과에 완료/일부만 저장/시작 안 함 표시, 창 닫기도 같은 확인), 도움말 > \"프로그램 사용 방법\"·\"VS Code의 Claude에 RAG 저장소 연결하기\" 안내(설명용 그림, 내 저장소 주소·명령 복사 - 화면에는 키를 가려 표시)"),
     ("4.1.0", "파일등록 \"메타정보\"에 사업명·프로젝트 코드 입력 추가(입력 이력 드롭다운, 마지막 입력값 기억, 본문 머리말·검색용 정보에 함께 저장, 프로젝트 코드는 전각·소문자를 반각 대문자로 통일)"),
     ("4.0.3", "로그 파일(app.log)에 개인 키가 든 서버 주소가 남던 문제 수정(HTTP 요청 기록·오류 기록의 키 가림), 오류 안내 창의 키 가림, 키 가림 규칙 보완(놓치던 표기는 가리고 monkey=·sort_key= 같은 일반 문구는 그대로), 업데이트 확인이 실패해도 새 버전 표시를 누르면 반응하도록 수정, 개인인증키 창 '복사'를 반복하면 문구가 계속 붙던 문제 수정, 키 상태를 다시 확인할 때 이전 툴팁 초기화·업데이트 확인 메뉴를 연달아 누를 때 진행 로그 중복 안내 생략, 예전 버전이 남긴 로그 파일(app.log·app.log.1 등)의 키도 시작 시 가림, 로그 기록 중 오류가 프로그램 동작에 영향을 주지 않도록 안전화"),
     ("4.0.2", "상단 키 상태 문구가 길면 새 버전 표시가 화면에서 사라져 업데이트를 시작할 수 없던 문제 수정(업데이트 표시를 둘째 줄로 옮기고, 키 상태는 짧게 표시·전체 사유는 툴팁), 도움말 > 업데이트 확인/설치 메뉴 추가, 화면·로그에 보이는 오류 문구의 키 값 가림, 개인인증키 창의 긴 실패 사유로 버튼이 잘리던 문제 수정"),
@@ -438,22 +445,36 @@ class App:
 
     def __init__(self, root):
         self.root = root
-        root.title(f"Qdrant 문서 등록 v{APP_VERSION}")
-        root.geometry("820x1000")
-        root.minsize(650, 500)
+        # 4.2.0: "밝은 카드형" 화면(ui_theme) - 위젯을 만들기 전에 기본 색·글꼴·ttk 스타일을 적용한다.
+        # 위젯·변수·명령은 이전 화면과 1:1로 같고(배치와 모양만 바뀜), 크기는 화면 배율(ui_theme.px)로 환산한다.
+        self._ui_scale = ui_theme.apply_theme(root, KOREAN_FONT)
+        px = ui_theme.px
+        root.title(f"{APP_DISPLAY_NAME} v{APP_VERSION}")
+        screen_w, screen_h = root.winfo_screenwidth(), root.winfo_screenheight()
+        # 작은 화면(1366x768, 배율 150%면 실제 논리 크기는 더 작음)에서도 창이 화면을 넘지 않게
+        # 높이는 작업 표시줄·제목 표시줄 몫(약 130)을 빼고, 위치를 정해 창 아래가 작업 표시줄에 가리지 않게 한다
+        win_w, win_h = min(px(860), screen_w - 40), min(px(1000), screen_h - 130)
+        root.geometry(f"{win_w}x{win_h}+{max((screen_w - win_w) // 2, 0)}+10")
+        root.minsize(min(px(620), screen_w - 40), min(px(440), screen_h - 130))
 
         # 상단 주 메뉴바(사용자 요청) - 지금은 "도움말 > 프로그램 소개" 하나뿐이지만,
         # 앞으로 메뉴가 늘어날 걸 대비해 tk.Menu 구조로 둠.
         menu_bar = tk.Menu(root)
         help_menu = tk.Menu(menu_bar, tearoff=0)
+        # 4.2.0: 재디자인된 화면 기준 사용 설명서(글 + 설명용 그림, VS Code 연결 안내와 같은 창)
+        help_menu.add_command(label="프로그램 사용 방법", command=self._show_usage_guide)
         help_menu.add_command(label="프로그램 소개", command=self._show_about_dialog)
         help_menu.add_command(label="프로그램 이력", command=self._show_version_history_dialog)
+        # 4.2.0: 등록한 저장소를 VS Code의 Claude(Claude Code 확장)에 연결하는 단계별 안내(그림 + 주소/명령 복사)
+        help_menu.add_separator()
+        help_menu.add_command(label="VS Code의 Claude에 RAG 저장소 연결하기", command=self._show_connect_vscode_help)
         # 4.0.2: 상단 업데이트 표시를 못 찾거나 안 보일 때의 대체 진입 경로(사용자 보고 - 키 상태
         # 문구가 길어 업데이트 표시가 화면 밖으로 밀려 업데이트를 시작할 방법이 없었음).
         help_menu.add_separator()
         help_menu.add_command(label="업데이트 확인/설치", command=self._on_menu_check_app_update)
         menu_bar.add_cascade(label="도움말", menu=help_menu)
         root.config(menu=menu_bar)
+        self.help_menu = help_menu
 
         # macOS의 일부 Tcl/Tk 빌드에서는 Entry/Text에 Command-c/v/x/a가
         # 기본 바인딩되어 있지 않아 붙여넣기가 먹지 않는 경우가 있어 명시적으로 등록
@@ -463,33 +484,43 @@ class App:
             root.bind_class(widget_class, "<Command-x>", lambda e: e.widget.event_generate("<<Cut>>"))
             root.bind_class(widget_class, "<Command-a>", lambda e: e.widget.event_generate("<<SelectAll>>"))
 
-        # 창을 스크롤해도 항상 보이도록 최상단에 고정하는 버전 표시줄
-        version_bar = tk.Frame(root)
-        version_bar.pack(side="top", fill="x", padx=10, pady=(4, 0))
-        tk.Label(version_bar, text=f"v{APP_VERSION}", fg="#888888", font=(KOREAN_FONT, 8)).pack(side="right")
-        tk.Button(version_bar, text="설정...", command=self.open_settings_dialog).pack(side="right", padx=(0, 8))
+        PAGE = ui_theme.PAGE_BG
+        # 4.2.0: 파랑 -> 보라 그라데이션 머리말(제목 + 도움말·개인인증키·설정 단추). 단추는 오른쪽부터 붙는다.
+        # 회사 CI(흰색, tools/make_logo_png.py로 만든 고해상도 PNG를 화면 배율에 맞춰 축소)
+        self._header_logo = ui_theme.load_logo(connect_help.asset_path("utinfo_ci_white_3x.png"), px(38), master=root)
+        header = ui_theme.GradientHeader(
+            root, APP_DISPLAY_NAME, f"문서를 AI가 검색할 수 있게 벡터 저장소에 등록합니다 · v{APP_VERSION}",
+            logo=self._header_logo)
+        header.pack(side="top", fill="x")
+        help_button = header.add_button("도움말", None)
+        help_button.config(command=lambda b=help_button: help_menu.tk_popup(
+            b.winfo_rootx(), b.winfo_rooty() + b.winfo_height()))
+        header.add_button("설정...", self.open_settings_dialog)
         # 명시적 사용자 요청("qdrant 벡터 등록 프로그램에서 개인저장소 인증키를 발급하는
         # 기능 추가" - 버튼위치는 상단 툴바, 팝업 하나에 발급/재발급 통합) - 그룹웨어
         # ID/PW로 본인 확인 후 게이트웨이(qdrant_mcp v4.10.0)의 /self-service/issue,
         # /self-service/regenerate를 호출해 개인 키를 자가발급/재발급 받는다.
-        tk.Button(
-            version_bar, text="개인인증키 발급/재발급...", command=self.open_self_service_key_dialog,
-        ).pack(side="right", padx=(0, 8))
+        header.add_button("개인인증키 발급/재발급...", self.open_self_service_key_dialog)
+
+        # 창을 스크롤해도 항상 보이도록 최상단에 고정하는 버전/키 상태 표시줄
+        version_bar = tk.Frame(root, bg=PAGE)
+        version_bar.pack(side="top", fill="x", padx=px(14), pady=(px(6), 0))
+        tk.Label(version_bar, text=f"v{APP_VERSION}", fg="#8a94a6", bg=PAGE, font=(KOREAN_FONT, 8)).pack(side="right")
 
         # 명시적 사용자 요청("인증되지 않은 키로 접속할 때 ... 프로그램/GUI 시작 시 한 번",
         # "개인키, 공용키 구분해서 메시지 알려줘") - 개인/공용 저장소 키를 각각 별도로 표시.
         # 초기 텍스트는 "확인 중..."이고, _check_key_status_on_startup()이 백그라운드
         # 스레드에서 register.check_key_status()를 호출해 실제 결과로 갱신한다.
         self.personal_key_status_label = tk.Label(
-            version_bar, text="개인키: 확인 중...", fg="#888888", font=(KOREAN_FONT, 8),
+            version_bar, text="개인키: 확인 중...", fg="#888888", bg=PAGE, font=(KOREAN_FONT, 8),
         )
         self.personal_key_status_label.pack(side="left")
         self.shared_key_status_label = tk.Label(
-            version_bar, text="공용키: 확인 중...", fg="#888888", font=(KOREAN_FONT, 8),
+            version_bar, text="공용키: 확인 중...", fg="#888888", bg=PAGE, font=(KOREAN_FONT, 8),
         )
         self.shared_key_status_label.pack(side="left", padx=(8, 0))
         self.proposal_key_status_label = tk.Label(
-            version_bar, text="전략기획실키: 확인 중...", fg="#888888", font=(KOREAN_FONT, 8),
+            version_bar, text="전략기획실키: 확인 중...", fg="#888888", bg=PAGE, font=(KOREAN_FONT, 8),
         )
         self.proposal_key_status_label.pack(side="left", padx=(8, 0))
         # 4.0.2: 라벨에는 짧은 문구만 두고 전체 사유는 마우스오버 툴팁으로(키·URL은 가린 상태).
@@ -502,20 +533,14 @@ class App:
         # 사용자 요청: "UI 상단에 등록된 자료 총 처리 시간 표시해줘" - 등록 중엔 1초마다
         # 갱신되며 실시간으로 올라가고, 끝나면 그 시점 값에 멈춘 채로(다음 등록 시작 전까지)
         # 남아있는다. version_bar가 이미 복잡해서 따로 한 줄 둠.
-        timing_bar = tk.Frame(root)
-        timing_bar.pack(side="top", fill="x", padx=10, pady=(2, 0))
+        timing_bar = tk.Frame(root, bg=PAGE)
+        timing_bar.pack(side="top", fill="x", padx=px(14), pady=(px(2), px(4)))
 
         # 명시적 사용자 요청: "업데이트 확인 버튼을 메인UI에 표기하고 실행할때 자동으로
-        # 버전체크해서 버전이 다르면 애니메이션으로 표기해줘" - qdrant_register_gui.exe
-        # 자기 자신의 버전 대상(명시적으로 재확인함: "qdrant_register_gui.exe를 원한거야").
-        # Windows exe로 실행 중일 때만 의미 있음(self_update.py 참고) - 소스 실행/다른 OS는
-        # 조용히 아무것도 표시하지 않는다. 클릭하면 업데이트 확인 결과에 따라 설치를 시작한다.
-        # 4.0.2(사용자 보고): 예전엔 버전 표시줄 맨 끝(키 상태 라벨 다음)에 pack돼, 키 상태 문구가
-        # 길면 공간이 없어 화면에서 사라졌다(tk pack은 먼저 pack된 위젯이 공간을 먼저 차지함).
-        # 그래서 둘째 줄(처리 시간 줄)로 옮기고 그 줄에서 가장 먼저 pack해 최소 창 폭에서도 보이게 한다.
-        # 화살표는 "⬆"(U+2B06)이 기본 한글 글꼴에 없어 네모로 보여서 "▲"로 바꿨다.
+        # 버전체크해서 버전이 다르면 애니메이션으로 표기해줘" - Windows exe로 실행 중일 때만 의미 있음.
+        # 4.0.2(사용자 보고): 둘째 줄(처리 시간 줄)에서 가장 먼저 pack해 최소 창 폭에서도 보이게 한다.
         self.app_update_label = tk.Label(
-            timing_bar, text="", font=(KOREAN_FONT, 9, "bold"), cursor="hand2",
+            timing_bar, text="", font=(KOREAN_FONT, 9, "bold"), cursor="hand2", bg=PAGE,
         )
         self.app_update_label.pack(side="right")
         self.app_update_label.bind("<Button-1>", lambda e: self._on_click_app_update_label())
@@ -523,52 +548,113 @@ class App:
         self._app_update_blink_idx = 0
         self._app_update_manifest_entry = None
 
-        self.elapsed_time_label = tk.Label(timing_bar, text="", fg="#888888", font=(KOREAN_FONT, 8))
+        self.elapsed_time_label = tk.Label(timing_bar, text="", fg="#888888", bg=PAGE, font=(KOREAN_FONT, 8))
         self.elapsed_time_label.pack(side="left")
         self._registration_running = False
         self._registration_start_time = 0.0
         self._registration_stop_event = threading.Event()
 
-        # 등록/삭제 관련 섹션이 계속 늘어나도 진행 상태 로그가 항상 보이도록,
-        # 아래쪽(진행률+로그)은 창에 고정하고 위쪽 콘텐츠만 스크롤되게 분리한다.
-        # side="bottom"으로 먼저 pack하는 것부터 실제 화면 맨 아래에 붙으므로,
-        # "보이는 순서"의 역순(로그 -> 라벨 -> 세부진행률 -> 진행률바)으로 pack한다.
-        # 로그 영역은 expand=True를 주지 않고 높이를 고정해서, 위쪽 기능 섹션들이
-        # 화면 대부분을 차지하도록 한다 (로그가 길어지면 로그 자체 스크롤바로 확인).
-        list_frame = tk.Frame(root)
-        list_frame.pack(side="bottom", fill="x", padx=10, pady=(0, 10))
-        scrollbar = tk.Scrollbar(list_frame)
-        scrollbar.pack(side="right", fill="y")
-        self.listbox = tk.Listbox(list_frame, height=8, yscrollcommand=scrollbar.set, font=(MONO_FONT, 9))
-        self.listbox.pack(side="left", fill="both", expand=True)
-        scrollbar.config(command=self.listbox.yview)
+        # 4.2.0: 위쪽(입력·기능 카드, 스크롤)과 아래쪽(진행·결과, 고정)을 위아래로 나누고 경계를 끌어서
+        # 크기를 바꿀 수 있게 했다(작은 화면에서 로그/카드 비율 조절). 진행 상태 로그가 항상 보이는 구조는 그대로.
+        paned = tk.PanedWindow(root, orient="vertical", bg="#dfe5f0", bd=0, sashwidth=px(5), sashrelief="flat",
+                               showhandle=False, sashcursor="sb_v_double_arrow")
+        paned.pack(side="top", fill="both", expand=True)
+        scroll_outer = tk.Frame(paned, bg=PAGE)
+        bottom_pane = tk.Frame(paned, bg=PAGE)
+        paned.add(scroll_outer, stretch="always", minsize=px(110))
+        paned.add(bottom_pane, stretch="never", minsize=px(150))
 
-        tk.Label(root, text="진행 상태 / 오류").pack(side="bottom", anchor="w", padx=10, pady=(10, 0))
+        # --- 아래 고정 영역: 진행 · 결과 카드 ---
+        progress_card = ui_theme.RoundedCard(bottom_pane, "진행 · 결과", step="3", fill=True)
+        progress_card.pack(fill="both", expand=True, padx=px(10), pady=(0, px(10)))
+        pbody = progress_card.body
+        # 4.2.0(데이터 송수신 시각화): 단계 표시 + 내 PC -> 저장소 흐름 애니메이션(작업 중에만 타이머)
+        self.transfer = transfer_status.TransferTracker()
+        self._transfer_token = 0
+        self._transfer_finish_pending = False
+        self._transfer_saved_progress = None
+        self._transfer_file_rows: list = []
+        self.transfer_view = ui_theme.TransferView(pbody, height=92)
+        self.transfer_view.set_state(
+            active=False, stages=list(transfer_status.UPLOAD_STAGES), stage=-1, target="저장소",
+            idle_text="대기 중 - 파일을 끌어다 놓거나 [파일 선택...]을 누르면 등록이 시작됩니다",
+        )
 
-        detail_frame = tk.Frame(root)
-        detail_frame.pack(side="bottom", fill="x", padx=10, pady=(2, 0))
+        progress_frame = tk.Frame(pbody)
+        self.progress_bar = ttk.Progressbar(
+            progress_frame, mode="determinate", maximum=100, style="Accent.Horizontal.TProgressbar",
+        )
+        self.progress_bar.pack(side="left", fill="x", expand=True)
+        self.progress_label = tk.Label(progress_frame, text="0%", width=5, anchor="e", font=(KOREAN_FONT, 9, "bold"))
+        self.progress_label.pack(side="left", padx=(8, 0))
+        # 4.2.0: 진행 화면의 [업로드 중지](사용자 요청) - 등록(업로드) 중에만 활성화. 누르면 확인 후 작업 스레드에
+        # 중지 신호(threading.Event)를 보내고, 작업은 다음 확인 지점(페이지·이미지, 묶음 전송 사이, 재시도 대기,
+        # 다음 파일 시작 전)에서 스스로 멈춘다. 이미 보낸 요청은 응답을 기다린다(그동안 "중지하는 중…").
+        # (예전 화면의 파일등록 카드 "중지" 버튼을 이 자리로 옮김 - 같은 위젯·같은 명령)
+        self.stop_registration_button = ui_theme.make_button(
+            progress_frame, self.STOP_BUTTON_TEXT, self.stop_registration, kind="danger", state="disabled",
+        )
+        self.stop_registration_button.pack(side="left", padx=(px(10), 0))
+        _add_tooltip(self.stop_registration_button,
+                     "등록(업로드) 중에만 누를 수 있습니다. 이미 저장된 분량은 서버에 남고, 결과에 파일별로 "
+                     "완료 / 일부만 저장 / 시작 안 함이 표시됩니다.")
+
+        detail_frame = tk.Frame(pbody)
         self.file_progress_label = tk.Label(detail_frame, text="파일 -/-", fg="#333333", anchor="w")
         self.file_progress_label.pack(side="left")
         self.unit_progress_label = tk.Label(detail_frame, text="", fg="#333333", anchor="w")
         self.unit_progress_label.pack(side="left", padx=(16, 0))
+        # 파일별 상태 개수(색으로 구분): 대기/진행/완료/실패
+        self.transfer_count_labels = {}
+        for key in (transfer_status.FILE_FAILED, transfer_status.FILE_DONE,
+                    transfer_status.FILE_RUNNING, transfer_status.FILE_WAITING):
+            lbl = tk.Label(detail_frame, text="", fg=ui_theme.STATUS_COLORS[key], font=(KOREAN_FONT, 9, "bold"))
+            lbl.pack(side="right", padx=(px(8), 0))
+            self.transfer_count_labels[key] = lbl
 
-        progress_frame = tk.Frame(root)
-        progress_frame.pack(side="bottom", fill="x", padx=10, pady=(8, 0))
-        self.progress_bar = ttk.Progressbar(progress_frame, mode="determinate", maximum=100)
-        self.progress_bar.pack(side="left", fill="x", expand=True)
-        self.progress_label = tk.Label(progress_frame, text="0%", width=5, anchor="e")
-        self.progress_label.pack(side="left", padx=(8, 0))
+        self.transfer_result_label = tk.Label(pbody, text="", anchor="w", justify="left", font=(KOREAN_FONT, 9, "bold"))
+        pbody.bind("<Configure>", lambda e: self.transfer_result_label.config(wraplength=max(e.width - 10, 200)),
+                   add="+")
 
-        # --- 여기부터는 스크롤 가능한 위쪽 영역 (등록/삭제 섹션들) ---
-        scroll_outer = tk.Frame(root)
-        scroll_outer.pack(side="top", fill="both", expand=True)
-        canvas = tk.Canvas(scroll_outer, highlightthickness=0)
+        lower = tk.Frame(pbody)
+        files_frame = tk.Frame(lower)
+        files_frame.pack(side="left", fill="y", padx=(0, px(8)))
+        tk.Label(files_frame, text="파일별 상태", fg=ui_theme.SUBTEXT, anchor="w").pack(fill="x")
+        self.transfer_file_tree = ttk.Treeview(files_frame, columns=("status",), show="tree", height=2,
+                                               selectmode="none")
+        self.transfer_file_tree.column("#0", width=px(170), stretch=True)
+        self.transfer_file_tree.column("status", width=px(110), anchor="center", stretch=False)
+        for key, color in ui_theme.STATUS_COLORS.items():
+            self.transfer_file_tree.tag_configure(key, foreground=color)
+        self.transfer_file_tree.pack(fill="y", expand=True)
+
+        log_frame = tk.Frame(lower)
+        log_frame.pack(side="left", fill="both", expand=True)
+        tk.Label(log_frame, text="진행 상태 / 오류", fg=ui_theme.SUBTEXT, anchor="w").pack(fill="x")
+        list_frame = tk.Frame(log_frame)
+        list_frame.pack(fill="both", expand=True)
+        scrollbar = tk.Scrollbar(list_frame)
+        scrollbar.pack(side="right", fill="y")
+        self.listbox = tk.Listbox(list_frame, height=2, yscrollcommand=scrollbar.set,
+                                  font=(MONO_FONT, 9))
+        self.listbox.pack(side="left", fill="both", expand=True)
+        scrollbar.config(command=self.listbox.yview)
+        # 배치: 높이가 모자라면(작은 화면·큰 배율) 파일별 상태·로그를 먼저 보장하고 흐름 그림이 줄어들게,
+        # 아래쪽 항목부터 side="bottom"으로 쌓는다(화면 순서는 그대로: 흐름 → 막대 → 개수 → 요약 → 목록·로그).
+        lower.pack(side="bottom", fill="both", expand=True, pady=(px(4), 0))
+        self.transfer_result_label.pack(side="bottom", fill="x", pady=(px(2), 0))
+        detail_frame.pack(side="bottom", fill="x", pady=(px(2), 0))
+        progress_frame.pack(side="bottom", fill="x", pady=(px(4), 0))
+        self.transfer_view.pack(side="top", fill="x")
+
+        # --- 여기부터는 스크롤 가능한 위쪽 영역 (등록/삭제 카드들) ---
+        canvas = tk.Canvas(scroll_outer, highlightthickness=0, bg=PAGE)
         outer_scrollbar = tk.Scrollbar(scroll_outer, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=outer_scrollbar.set)
         outer_scrollbar.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
 
-        top = tk.Frame(canvas)
+        top = tk.Frame(canvas, bg=PAGE)
         canvas_window = canvas.create_window((0, 0), window=top, anchor="nw")
         top.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda e: canvas.itemconfig(canvas_window, width=e.width))
@@ -579,14 +665,19 @@ class App:
         ))
         canvas.bind("<Leave>", lambda e: canvas.unbind_all("<MouseWheel>"))
 
-        # --- Qdrant 문서 등록 (register.py, 벡터DB 등록 - AI가 내용을 검색/답변에 활용할 수 있게 함) ---
-        qdrant_frame = tk.LabelFrame(top, text="벡터저장소 파일등록")
-        qdrant_frame.pack(fill="x", padx=10, pady=(10, 0))
+        def card(title, step="", accent=ui_theme.ACCENT, subtitle=""):
+            c = ui_theme.RoundedCard(top, title, step=step, accent=accent, subtitle=subtitle)
+            c.pack(fill="x", padx=px(10), pady=(px(8), 0))
+            return c.body
+
+        # --- 카드 1: 등록 대상 + 문서 정보(메타정보) ---
+        # 파일을 끌어다 놓거나 고르는 즉시 등록이 시작되므로(기존 동작), 저장소와 문서 정보는 파일보다 먼저 정한다.
+        meta_body = card("등록 대상 · 문서 정보", step="1", subtitle="먼저 저장소를 고르고 문서 정보를 입력하세요")
 
         # 개인/공용 체크박스는 파일/폴더/드래그앤드롭/텍스트 붙여넣기 등록 전부에 적용되는
-        # 가장 중요한 설정이라 이 섹션 맨 위에 배치 (등록 전에 먼저 확인하게 함)
-        target_frame = tk.Frame(qdrant_frame)
-        target_frame.pack(fill="x", padx=5, pady=(5, 4))
+        # 가장 중요한 설정이라 맨 위에 배치 (등록 전에 먼저 확인하게 함)
+        target_frame = tk.Frame(meta_body)
+        target_frame.pack(fill="x", pady=(0, px(4)))
         # 개인/공용은 서로 독립적인 체크박스 - 둘 다 체크하면 같은 내용을 두 저장소 모두에 등록.
         self.personal_store_var = tk.BooleanVar(value=True)
         tk.Checkbutton(
@@ -601,7 +692,6 @@ class App:
         ).pack(side="left", padx=(15, 0))
         # 명시적 사용자 요청("벡터 공용 저장소를 한개 더 만들고 싶어, 저장소 이름은
         # proposal_data") - 팀 공용 저장소(utinfo_docs)와는 별도인 두 번째 공용 저장소.
-        # 마찬가지로 팀 전체가 보게 되므로 기본값은 항상 꺼짐.
         self.proposal_store_var = tk.BooleanVar(value=False)
         tk.Checkbutton(
             target_frame, text="전략기획실 자료저장소 등록",
@@ -609,32 +699,29 @@ class App:
         ).pack(side="left", padx=(15, 0))
 
         tk.Label(
-            qdrant_frame,
+            meta_body,
             text="문서를 Qdrant 벡터DB에 등록해서 AI가 내용을 검색하고 답변에 활용할 수 있게 합니다",
-            fg="#666666", anchor="w",
-        ).pack(fill="x", padx=5, pady=(0, 0))
+            fg=ui_theme.SUBTEXT, anchor="w",
+        ).pack(fill="x")
 
-        self._build_doc_meta_section(qdrant_frame, canvas)
+        self._build_doc_meta_section(meta_body, canvas)
 
+        # --- 카드 2: 파일 등록(끌어다 놓기 / 선택 = 등록 시작) ---
+        qdrant_frame = card("벡터저장소 파일등록", step="2", subtitle="끌어다 놓거나 선택하면 바로 등록됩니다")
         self.drop_label = tk.Label(
             qdrant_frame,
             text="여기로 파일/폴더를 드래그 앤 드롭하면 Qdrant에 등록\n(여러 개 동시 선택 가능)",
-            relief="ridge", bd=2, height=6, bg="#f5f5f5", fg="#333333",
+            relief="flat", bd=0, height=5, bg=ui_theme.ACCENT_SOFT, fg=ui_theme.ACCENT,
+            highlightthickness=2, highlightbackground="#a9b8ff",
             font=(KOREAN_FONT, 12), justify="center",
         )
-        self.drop_label.pack(fill="x", padx=5, pady=5)
+        self.drop_label.pack(fill="x", pady=(0, px(8)))
 
         btn_frame = tk.Frame(qdrant_frame)
-        btn_frame.pack(fill="x", padx=5, pady=(0, 5))
-        tk.Button(btn_frame, text="파일 선택...", command=self.browse_files).pack(side="left")
-        tk.Button(btn_frame, text="폴더 선택...", command=self.browse_folder).pack(side="left", padx=5)
-        # 사용자 요청: "등록 시간이 너무오래 걸리는 경우가 있어, 중지 버튼 만들어줘" - 등록
-        # 중일 때만 활성화. 파일 단위로 멈추므로(register.py의 register_targets 참고) 클릭
-        # 즉시 멈추지는 않고 현재 처리 중인 파일은 끝까지 마친 뒤 중단됨.
-        self.stop_registration_button = tk.Button(
-            btn_frame, text="중지", command=self.stop_registration, state="disabled", fg="#c0392b",
-        )
-        self.stop_registration_button.pack(side="left", padx=5)
+        btn_frame.pack(fill="x")
+        ui_theme.make_button(btn_frame, "파일 선택...", self.browse_files, kind="primary").pack(side="left")
+        ui_theme.make_button(btn_frame, "폴더 선택...", self.browse_folder, kind="primary").pack(side="left", padx=5)
+        # (4.2.0: 여기 있던 "중지" 버튼은 아래 '진행 · 결과' 카드의 [업로드 중지]로 옮김)
 
         # GUI 기본값은 항상 꺼짐(체크 안 함) - 이미지 처리는 느리므로 필요할 때만 켜서 사용
         self.process_images_var = tk.BooleanVar(value=False)
@@ -643,10 +730,7 @@ class App:
         )
         process_images_check.pack(side="left", padx=10)
         _add_tooltip(process_images_check, self._IMAGE_PROCESSING_HELP_TEXT)
-        # 사용자 요청: "하일라이트가 없어서 사용자가 알 수 없어 옆에 버튼 만들어서 팝업으로
-        # 안내하고 텍스트는 복사 가능하게 해줘, 툴팁 기능은 유지하고" - 마우스를 올려야만
-        # 보이는 툴팁은 그런 게 있는지 자체를 모르면 못 찾으므로, 항상 보이는 작은 버튼을
-        # 추가해 같은 안내를 복사 가능한 팝업으로도 볼 수 있게 함(툴팁은 그대로 둠).
+        # 사용자 요청: 항상 보이는 작은 버튼으로 같은 안내를 복사 가능한 팝업으로도 제공(툴팁은 그대로 둠).
         tk.Button(
             btn_frame, text="ⓘ", width=2, command=self._show_image_processing_help,
         ).pack(side="left")
@@ -654,75 +738,68 @@ class App:
         self.status_label = tk.Label(btn_frame, text="● 대기 중", fg="#555555")
         self.status_label.pack(side="right")
 
-        paste_frame = tk.LabelFrame(top, text="벡터저장소 텍스트 등록")
-        paste_frame.pack(fill="x", padx=10, pady=(10, 0))
+        paste_frame = card("벡터저장소 텍스트 등록")
 
         paste_title_frame = tk.Frame(paste_frame)
-        paste_title_frame.pack(fill="x", padx=5, pady=(5, 2))
+        paste_title_frame.pack(fill="x", pady=(0, 2))
         tk.Label(paste_title_frame, text="제목:").pack(side="left")
         self.paste_title_entry = tk.Entry(paste_title_frame)
-        self.paste_title_entry.pack(side="left", fill="x", expand=True, padx=(5, 0))
+        self.paste_title_entry.pack(side="left", fill="x", expand=True, padx=(5, 0), ipady=2)
         tk.Button(
             paste_title_frame, text="붙여넣기",
             command=lambda: self._paste_from_clipboard(self.paste_title_entry),
         ).pack(side="left", padx=(5, 0))
 
         paste_text_toolbar = tk.Frame(paste_frame)
-        paste_text_toolbar.pack(fill="x", padx=5, pady=(2, 0))
+        paste_text_toolbar.pack(fill="x", pady=(2, 0))
         tk.Button(
             paste_text_toolbar, text="붙여넣기",
             command=lambda: self._paste_from_clipboard(self.paste_text),
         ).pack(side="right")
 
         paste_text_frame = tk.Frame(paste_frame)
-        paste_text_frame.pack(fill="x", padx=5)
+        paste_text_frame.pack(fill="x", pady=(2, 0))
         paste_scrollbar = tk.Scrollbar(paste_text_frame)
         paste_scrollbar.pack(side="right", fill="y")
         self.paste_text = tk.Text(
             paste_text_frame, height=6, wrap="word", yscrollcommand=paste_scrollbar.set,
-            relief="solid", bd=1,
         )
         self.paste_text.pack(side="left", fill="both", expand=True)
         paste_scrollbar.config(command=self.paste_text.yview)
 
-        tk.Button(paste_frame, text="텍스트 등록", command=self.start_pasted_registration).pack(
-            anchor="e", padx=5, pady=5
+        ui_theme.make_button(paste_frame, "텍스트 등록", self.start_pasted_registration, kind="primary").pack(
+            anchor="e", pady=(px(6), 0)
         )
 
-        delete_frame = tk.LabelFrame(top, text="벡터저장소 파일 단위삭제(되돌릴 수 없음)", fg="#a33")
-        delete_frame.pack(fill="x", padx=10, pady=(10, 0))
+        delete_frame = card("벡터저장소 파일 단위삭제(되돌릴 수 없음)", accent=ui_theme.DANGER)
 
         delete_row = tk.Frame(delete_frame)
-        delete_row.pack(fill="x", padx=5, pady=5)
+        delete_row.pack(fill="x")
         tk.Label(delete_row, text="삭제할 파일:").pack(side="left")
         self.delete_source_entry = tk.Entry(delete_row)
-        self.delete_source_entry.pack(side="left", fill="x", expand=True, padx=(5, 5))
+        self.delete_source_entry.pack(side="left", fill="x", expand=True, padx=(5, 5), ipady=2)
         tk.Button(delete_row, text="파일 선택...", command=self.browse_delete_source).pack(side="left")
-        tk.Button(delete_row, text="삭제", fg="#a33", command=self.start_delete).pack(side="left", padx=(5, 0))
+        ui_theme.make_button(delete_row, "삭제", self.start_delete, kind="danger").pack(side="left", padx=(5, 0))
 
-        # 명시적 사용자 요청: "키워드로 검색해서 삭제 기능은 벡터 저장소 체크 박스가 있는 것
-        # 중 검색해서 삭제하는 기능은 어때, 단 체크박스는 한개만 되어 있어야 함" - 예전엔
-        # "공용 전용"/"내 개인 전용" 두 섹션이 따로 있었는데(전략기획실 저장소는 검색할
-        # 방법 자체가 없었음), 상단 개인/공용/전략기획실 체크박스 중 정확히 1개가 켜져 있을
+        # 명시적 사용자 요청: 상단 개인/공용/전략기획실 체크박스 중 정확히 1개가 켜져 있을
         # 때 그 저장소 하나를 대상으로 검색/삭제하는 섹션 하나로 통합.
-        search_frame = tk.LabelFrame(top, text="키워드로 검색해서 삭제 (되돌릴 수 없음)", fg="#a33")
-        search_frame.pack(fill="x", padx=10, pady=(10, 0))
+        search_frame = card("키워드로 검색해서 삭제 (되돌릴 수 없음)", accent=ui_theme.DANGER)
         tk.Label(
             search_frame,
             text="상단 개인/공용/전략기획실 체크박스 중 정확히 1개를 체크한 상태에서 검색/삭제됩니다",
-            fg="#666666", anchor="w",
-        ).pack(fill="x", padx=5, pady=(5, 0))
+            fg=ui_theme.SUBTEXT, anchor="w",
+        ).pack(fill="x")
 
         search_row = tk.Frame(search_frame)
-        search_row.pack(fill="x", padx=5, pady=5)
+        search_row.pack(fill="x", pady=px(5))
         tk.Label(search_row, text="검색어:").pack(side="left")
         self.search_entry = tk.Entry(search_row)
-        self.search_entry.pack(side="left", fill="x", expand=True, padx=(5, 5))
+        self.search_entry.pack(side="left", fill="x", expand=True, padx=(5, 5), ipady=2)
         self.search_entry.bind("<Return>", lambda e: self.start_search())
         tk.Button(search_row, text="검색", command=self.start_search).pack(side="left")
 
         search_result_frame = tk.Frame(search_frame)
-        search_result_frame.pack(fill="x", padx=5)
+        search_result_frame.pack(fill="x")
         search_scrollbar = tk.Scrollbar(search_result_frame)
         search_scrollbar.pack(side="right", fill="y")
         self.search_listbox = tk.Listbox(
@@ -734,34 +811,30 @@ class App:
         self.search_results: list[dict] = []
         self.search_target: str | None = None  # 검색 당시 대상이었던 저장소("personal"/"shared"/"proposal")
 
-        tk.Button(
-            search_frame, text="선택 항목 삭제", fg="#a33", command=self.start_delete_selected,
-        ).pack(anchor="e", padx=5, pady=5)
+        ui_theme.make_button(search_frame, "선택 항목 삭제", self.start_delete_selected, kind="danger").pack(
+            anchor="e", pady=(px(6), 0))
 
         # 명시적 사용자 요청("사용자 등록 윈도우 프로그램에서 내 개인 저장소만 보고 싶어") -
-        # 위 검색/삭제 섹션은 검색어가 있어야 결과가 나오는 의미 기반 검색이라 "내가 뭘
-        # 저장했는지" 전체를 검색어 없이 볼 방법이 없었다. 게이트웨이의 qdrant_list_mine을
-        # 호출해서 파일(source)별로 묶어(텍스트 청크 수/이미지 수) 보여주는 팝업.
-        my_storage_frame = tk.LabelFrame(top, text="내 개인 저장소 보기")
-        my_storage_frame.pack(fill="x", padx=10, pady=(10, 0))
+        # 게이트웨이의 qdrant_list_mine을 호출해서 파일(source)별로 묶어 보여주는 팝업.
+        my_storage_frame = card("내 개인 저장소 보기")
         tk.Button(
             my_storage_frame, text="내 저장소 목록 보기...", command=self.open_my_storage_popup,
-        ).pack(anchor="w", padx=5, pady=5)
+        ).pack(anchor="w")
 
         # --- 위키 문서 등록 (wiki_upload.py, MediaWiki 자동 업로드) ---
-        wiki_frame = tk.LabelFrame(top, text="위키 문서 등록")
-        wiki_frame.pack(fill="x", padx=10, pady=(10, 0))
+        wiki_frame = card("위키 문서 등록", accent=ui_theme.PURPLE)
 
         self.wiki_drop_label = tk.Label(
             wiki_frame,
             text="여기로 파일/폴더를 드래그 앤 드롭하면 위키에 업로드\n(여러 개 동시 선택 가능)",
-            relief="ridge", bd=2, height=4, bg="#f5f5f5", fg="#333333",
+            relief="flat", bd=0, height=4, bg=ui_theme.PAGE_BG, fg=ui_theme.PURPLE,
+            highlightthickness=2, highlightbackground="#c5c9f0",
             font=(KOREAN_FONT, 11), justify="center",
         )
-        self.wiki_drop_label.pack(fill="x", padx=5, pady=5)
+        self.wiki_drop_label.pack(fill="x", pady=(0, px(6)))
 
         wiki_btn_frame = tk.Frame(wiki_frame)
-        wiki_btn_frame.pack(fill="x", padx=5)
+        wiki_btn_frame.pack(fill="x")
         tk.Button(wiki_btn_frame, text="파일 선택...", command=self.browse_wiki_files).pack(side="left")
         tk.Button(wiki_btn_frame, text="폴더 선택...", command=self.browse_wiki_folder).pack(side="left", padx=5)
         # 기본값은 항상 꺼짐(체크 안 함) - 첨부 업로드는 위키 서버 용량/속도 부담이 있어 필요할 때만 켜서 사용
@@ -771,7 +844,7 @@ class App:
         ).pack(side="left", padx=(10, 0))
 
         wiki_category_row = tk.Frame(wiki_frame)
-        wiki_category_row.pack(fill="x", padx=5, pady=5)
+        wiki_category_row.pack(fill="x", pady=(px(5), 0))
         tk.Label(wiki_category_row, text="현재 분류:").pack(side="left")
         self.wiki_category_var = tk.StringVar(value=wiki_upload.get_wiki_config()["wiki_category"])
         tk.Label(wiki_category_row, textvariable=self.wiki_category_var, fg="#0a5", anchor="w").pack(
@@ -783,14 +856,13 @@ class App:
         )
 
         # --- URL 목록으로 위키 등록 (sites.txt 형식을 파일 대신 텍스트박스에 붙여넣기) ---
-        site_frame = tk.LabelFrame(top, text="URL 목록으로 위키 등록")
-        site_frame.pack(fill="x", padx=10, pady=(10, 0))
+        site_frame = card("URL 목록으로 위키 등록", accent=ui_theme.PURPLE)
 
         site_label_row = tk.Frame(site_frame)
-        site_label_row.pack(fill="x", padx=5, pady=(5, 0))
+        site_label_row.pack(fill="x")
         tk.Label(
             site_label_row, text="제목 한 줄, URL 한 줄을 번갈아 붙여넣으세요 (빈 줄/# 주석은 무시됨)",
-            fg="#666666", anchor="w",
+            fg=ui_theme.SUBTEXT, anchor="w",
         ).pack(side="left", fill="x", expand=True)
         tk.Button(
             site_label_row, text="붙여넣기",
@@ -798,23 +870,39 @@ class App:
         ).pack(side="right")
 
         site_text_frame = tk.Frame(site_frame)
-        site_text_frame.pack(fill="x", padx=5, pady=(2, 5))
+        site_text_frame.pack(fill="x", pady=(2, 5))
         site_scrollbar = tk.Scrollbar(site_text_frame)
         site_scrollbar.pack(side="right", fill="y")
         self.site_text = tk.Text(
             site_text_frame, height=8, wrap="word", yscrollcommand=site_scrollbar.set,
-            relief="solid", bd=1,
         )
         self.site_text.pack(side="left", fill="both", expand=True)
         site_scrollbar.config(command=self.site_text.yview)
 
         site_category_row = tk.Frame(site_frame)
-        site_category_row.pack(fill="x", padx=5, pady=(0, 5))
+        site_category_row.pack(fill="x")
         tk.Label(site_category_row, text="분류:").pack(side="left")
         self.site_category_var = tk.StringVar(value=wiki_upload.SITE_UPLOAD_DEFAULT_CATEGORY)
         self.site_category_entry = tk.Entry(site_category_row, textvariable=self.site_category_var)
-        self.site_category_entry.pack(side="left", fill="x", expand=True, padx=(5, 5))
-        tk.Button(site_category_row, text="URL 위키에 업로드", command=self.start_site_upload).pack(side="left")
+        self.site_category_entry.pack(side="left", fill="x", expand=True, padx=(5, 5), ipady=2)
+        ui_theme.make_button(site_category_row, "URL 위키에 업로드", self.start_site_upload,
+                             kind="primary").pack(side="left")
+        tk.Frame(top, bg=PAGE, height=px(10)).pack(fill="x")  # 마지막 카드 아래 여백
+
+        def place_sash():
+            # 처음 열 때 아래 '진행 · 결과' 카드가 잘리지 않게 경계 위치를 카드 높이에 맞춘다(위쪽은 최소 높이 보장).
+            try:
+                root.update_idletasks()
+                total = paned.winfo_height()
+                # 목록·로그는 최소 높이(2줄)로 만들어 두고(좁을 때 흐름 그림·막대가 밀려나지 않게), 여유가 있으면
+                # 몇 줄 더 보이도록 경계를 내린다(큰 화면 6줄, 작은 화면 4줄 정도)
+                extra = px(60) if screen_h >= 900 else px(16)
+                want = progress_card.body.winfo_reqheight() + progress_card.chrome_height() + px(12) + extra
+                # 작은 화면(예: 1366x768에 배율 150%)에서는 아래 카드(로그 포함)를 우선 보여 주고 위쪽은 스크롤로 본다
+                paned.sash_place(0, 0, max(total - want, min(px(130), total // 2)))
+            except tk.TclError:
+                pass
+        root.after(200, place_sash)
 
         # MCP 연동(PMS/그룹웨어/MediaWiki) 설정은 별도 섹션이 아니라 상단 "설정..." 버튼
         # 화면(탭)에 통합되어 있음 - open_settings_dialog() 참고.
@@ -863,6 +951,9 @@ class App:
             self.root.after(600, lambda: [show() for show in startup_notices])
         if register.CONFIG_READ_FAILED:
             self.root.after(800, self._show_config_read_failure_notice)
+        # 4.2.0: 업로드 중에 창을 닫으면 [업로드 중지]와 같은 확인·중지 흐름을 거친다
+        self._close_after_stop = False
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close_request)
 
     def _show_update_failure_notice(self, notice: dict):
         """이전 자동 업데이트가 폴더 교체에 실패해 배치 스크립트가 이 (기존) 프로그램을 다시
@@ -961,8 +1052,11 @@ class App:
     def _build_doc_meta_section(self, parent, canvas: tk.Canvas):
         """등록하는 문서에 함께 저장할 메타정보 입력 영역 - 파일/폴더/드래그앤드롭/텍스트
         붙여넣기 등록이 모두 같은 값을 쓴다."""
-        frame = tk.LabelFrame(parent, text="메타정보")
-        frame.pack(fill="x", padx=5, pady=(4, 0))
+        px = ui_theme.px
+        # 4.2.0: 카드("등록 대상 · 문서 정보") 안에 들어가므로 테두리 상자 대신 소제목 + 일반 프레임
+        tk.Label(parent, text="메타정보", font=(KOREAN_FONT, 10, "bold"), anchor="w").pack(fill="x", pady=(px(8), 0))
+        frame = tk.Frame(parent)
+        frame.pack(fill="x", pady=(2, 0))
         frame.columnconfigure(1, weight=1, uniform="meta")
         frame.columnconfigure(3, weight=1, uniform="meta")
 
@@ -1148,13 +1242,20 @@ class App:
     _SPINNER_FRAMES = ["◐", "◓", "◑", "◒"]
 
     def set_status(self, text: str):
-        """작업 시작 시 호출 - 상태 표시줄에 회전 스피너 애니메이션을 켠다."""
+        """작업 시작 시 호출 - 상태 표시줄에 회전 스피너 애니메이션을 켠다.
+        4.2.0: 같은 시점에 송수신 시각화(단계·흐름 애니메이션)도 시작한다(작업 종류는 상태 문구로 구분)."""
         self._status_base = text
+        try:
+            self._transfer_begin_for_status(text)
+        except Exception:
+            app_logger.exception("송수신 표시 시작 실패(작업은 계속)")
         self._animate_status()
 
     def _animate_status(self):
         if not self.busy:
             self.status_label.config(text="● 대기 중", fg="#555555")
+            # 4.2.0: 작업 스레드가 끝났다 - 남은 진행 로그를 poll_queue가 다 읽은 뒤 요약을 낸다.
+            self._transfer_finish_pending = True
             return
         frame = self._SPINNER_FRAMES[self._spinner_idx % len(self._SPINNER_FRAMES)]
         self._spinner_idx += 1
@@ -1462,7 +1563,7 @@ class App:
         간단하게 처리."""
         messagebox.showinfo(
             "프로그램 소개",
-            f"유티정보 벡터 등록 프로그램 v{APP_VERSION}\n\n"
+            f"{APP_DISPLAY_NAME} v{APP_VERSION}\n\n"
             "문서를 Qdrant 벡터DB에 등록해서 AI가 내용을 검색하고 답변에\n"
             "활용할 수 있게 해주는 사내 도구입니다.\n\n"
             "주요 기능\n"
@@ -1505,6 +1606,402 @@ class App:
         text.config(state="disabled")  # 읽기 전용 - 사용자가 실수로 내용을 고칠 일 없게
 
         tk.Button(win, text="닫기", command=win.destroy).pack(pady=(0, 10))
+
+    # 4.2.0: "도움말 > VS Code의 Claude에 RAG 저장소 연결하기" - 비개발자 직원용 단계별 안내(글 + 설명용 그림).
+    # 명령 문법은 Claude Code 2.1.346의 `claude mcp add --help`로 확인했다. claude.ai 화면 메뉴 이름은 직접 확인하지
+    # 못해 "버전·언어에 따라 다를 수 있음"을 함께 적는다. 주소·명령은 connect_help가 설정값(mcp_url/mcp_url_shared)으로
+    # 만들고, 화면에는 키를 가린 값만 보이며 실제 값은 클립보드에만 넣는다(로그에 남기지 않음).
+    _CONNECT_HELP_KEY_WARNING = ("이 주소에는 본인 키가 들어 있으니 메신저·메일로 보내지 마세요. 복사한 내용은 Windows "
+                                 "클립보드 기록(Win+V)에 남을 수 있습니다.")
+
+    def _open_guide_window(self, title: str, subtitle: str):
+        """4.2.0: 도움말 안내 창 공통 틀(그라데이션 머리말 + 스크롤되는 글·그림 + 닫기). 안내 내용을 채우는
+        도우미(dict)를 돌려준다 - put(글, *태그), picture(그림 파일명), window(위젯), finish()."""
+        px = ui_theme.px
+        win = tk.Toplevel(self.root)
+        win.title(f"{title} - {APP_DISPLAY_NAME}")
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        win.geometry(f"{min(px(820), sw - 60)}x{min(px(780), sh - 130)}")
+        win.minsize(min(px(560), sw - 60), min(px(380), sh - 130))
+        win.transient(self.root)
+        win._help_photos = []  # PhotoImage 참조 유지(지역 변수만 있으면 그림이 사라짐)
+
+        win._header_logo = ui_theme.load_logo(connect_help.asset_path("utinfo_ci_white_3x.png"), px(32), master=win)
+        header = ui_theme.GradientHeader(win, title, subtitle, height=56, logo=win._header_logo)
+        header.pack(side="top", fill="x")
+        btn_row = tk.Frame(win)
+        btn_row.pack(side="bottom", fill="x", padx=10, pady=(4, 10))
+        ui_theme.make_button(btn_row, "닫기", win.destroy, kind="primary", width=10).pack(side="right")
+
+        text_frame = tk.Frame(win)
+        text_frame.pack(fill="both", expand=True, padx=10, pady=(8, 0))
+        scrollbar = tk.Scrollbar(text_frame)
+        scrollbar.pack(side="right", fill="y")
+        text = tk.Text(
+            text_frame, wrap="word", yscrollcommand=scrollbar.set, font=(KOREAN_FONT, 10),
+            padx=14, pady=8, spacing1=2, spacing3=2, cursor="arrow", highlightthickness=0, bg="white",
+        )
+        text.pack(side="left", fill="both", expand=True)
+        scrollbar.config(command=text.yview)
+        text.tag_config("h2", font=(KOREAN_FONT, 12, "bold"), foreground=ui_theme.ACCENT, spacing1=16, spacing3=4)
+        text.tag_config("h3", font=(KOREAN_FONT, 10, "bold"), spacing1=8)
+        text.tag_config("note", foreground="#777777", font=(KOREAN_FONT, 9))
+        text.tag_config("warn", foreground=ui_theme.DANGER)
+        text.tag_config("code", font=(MONO_FONT, 9), background="#f2f4f6")
+        text.tag_config("step", lmargin1=8, lmargin2=28)
+        text.tag_config("bullet", lmargin1=8, lmargin2=22)
+        text.tag_config("center", justify="center")
+        embedded: list[tk.Widget] = []
+
+        def on_wheel(event):
+            if sys.platform == "darwin":
+                step = -event.delta
+            else:
+                step = int(-event.delta / 120) or (-1 if event.delta > 0 else 1)
+            text.yview_scroll(step, "units")
+            return "break"
+
+        def bind_wheel(widget):
+            # 글 사이에 넣은 버튼 상자 위에서도 휠로 스크롤되게(기본은 Text 위에서만 됨)
+            widget.bind("<MouseWheel>", on_wheel)
+            widget.bind("<Button-4>", lambda e: text.yview_scroll(-1, "units"))
+            widget.bind("<Button-5>", lambda e: text.yview_scroll(1, "units"))
+            for child in widget.winfo_children():
+                bind_wheel(child)
+
+        def put(content, *tags):
+            text.insert("end", content, tags)
+
+        def picture(filename):
+            try:
+                path = connect_help.help_image_path(filename)
+                photo = tk.PhotoImage(file=str(path), master=win)
+            except Exception:
+                put(f"(그림 파일을 찾지 못했습니다: {filename})\n", "note")
+                return
+            win._help_photos.append(photo)
+            text.image_create("end", image=photo, padx=4, pady=6)
+            put("\n", "center")
+
+        def window(widget):
+            embedded.append(widget)
+            text.window_create("end", window=widget, padx=4, pady=6)
+            put("\n")
+
+        def finish():
+            text.config(state="disabled")  # 읽기 전용(드래그 선택·Ctrl+C 복사는 됨)
+            for widget in embedded:
+                bind_wheel(widget)
+            text.yview_moveto(0)
+
+        return {"win": win, "text": text, "put": put, "picture": picture, "window": window, "finish": finish}
+
+    def _show_connect_vscode_help(self):
+        g = self._open_guide_window("VS Code의 Claude에 RAG 저장소 연결하기",
+                                    "등록한 문서를 VS Code의 Claude가 찾아보게 연결합니다")
+        win, put, picture = g["win"], g["put"], g["picture"]
+
+        infos = connect_help.store_infos({
+            "mcp_url": register.MCP_URL, "mcp_url_shared": register.MCP_URL_SHARED,
+        })
+
+        put("이 프로그램으로 등록한 문서를 VS Code의 Claude(Claude Code 확장)가 찾아볼 수 있게 연결하는 방법입니다.\n"
+            "기본 방법은 방법 A(터미널 명령)입니다. 방법 B(claude.ai 커넥터)는 (확인 필요) 방법이며, 둘 중 하나만 하면 "
+            "됩니다.\n")
+        put("※ 그림은 실제 화면과 다를 수 있는 설명용 그림입니다. 메뉴 이름도 프로그램 버전·언어 설정에 따라 조금 다를 수 "
+            "있습니다.\n", "note")
+
+        # --- 1단계: 복사 ---
+        put("1단계. 내 저장소 주소·명령 복사하기\n", "h2")
+        put("아래 버튼은 이 프로그램 설정에 저장된 내 저장소 주소(본인 키 포함)를 복사합니다. 화면에는 키를 ****로 가려서 "
+            "보여 줍니다. 복사한 뒤 방법 A 또는 B에서 붙여넣기(Ctrl+V, Mac은 Command+V)만 하면 됩니다.\n")
+        g["window"](self._build_connect_copy_box(g["text"], infos, win))
+
+        # --- 방법 A (기본) ---
+        put("방법 A. VS Code 터미널에서 명령으로 등록하기 (기본 방법)\n", "h2")
+        for line in (
+            "① VS Code 위쪽 메뉴에서 '터미널' → '새 터미널'을 누릅니다(단축키 Ctrl+Shift+`).\n",
+            "② 1단계의 [명령 복사]로 복사한 명령을 터미널에 붙여넣습니다(마우스 오른쪽 클릭 또는 Ctrl+V).\n",
+            "③ Enter를 누릅니다. 추가되었다는 (영어) 안내가 나오면 성공입니다.\n",
+        ):
+            put(line, "step")
+        picture("connect_a1_terminal.png")
+        put("④ VS Code의 Claude 창을 닫았다가 다시 열거나, VS Code를 다시 시작합니다.\n", "step")
+        put("명령 모양(키는 가림): ", "note")
+        sample = infos["personal"].display_command() if infos["personal"].ok else \
+            'claude mcp add --transport http --scope user utinfo-rag-personal "https://(서버 주소)/mcp?key=****"'
+        put(sample + "\n", "code")
+        put("--scope user는 '이 PC의 내 계정 전체에서 사용'이라는 뜻이라, VS Code에서 어느 폴더를 열어도 연결됩니다.\n",
+            "note")
+
+        put("터미널에 'claude' 명령을 찾을 수 없다고 나올 때\n", "h3")
+        put("('claude' 용어가 cmdlet ... 이름으로 인식되지 않습니다 / command not found 같은 문구)\n", "note")
+        put("VS Code에 Claude 확장만 설치된 PC는 터미널에서 claude 명령을 바로 쓸 수 없을 수 있습니다. 아래 중 하나를 "
+            "하세요.\n")
+        bullets = []
+        if sys.platform == "win32":
+            bullets.append(
+                "• Windows: 1단계의 [명령 복사(claude 명령이 없을 때)]를 눌러 복사한 명령을 붙여넣습니다. VS Code 확장 안에 "
+                "들어 있는 Claude 프로그램을 찾아 실행하는 명령입니다. PowerShell 터미널 전용이니, 터미널 오른쪽 위에 "
+                "'powershell'이라고 보이는지 확인하세요.\n")
+        bullets.append(
+            "• Claude Code 명령줄 프로그램을 설치합니다: 안내 문서 https://code.claude.com/docs/en/setup 를 따라 설치한 뒤 "
+            "VS Code를 다시 시작하고 ②부터 다시 합니다. 설치가 어려우면 사내 담당자에게 문의하세요.\n")
+        for line in bullets:
+            put(line, "bullet")
+
+        # --- 방법 B (확인 필요) ---
+        put("방법 B. claude.ai 웹사이트에 커넥터로 등록하기 (확인 필요)\n", "h2")
+        put("아래 조건이 모두 맞아야 쓸 수 있으며, 이 프로그램에서는 확인하지 못한 방법입니다.\n", "warn")
+        for line in (
+            "• 사내 서버 주소가 외부(claude.ai 쪽)에서 접속 가능해야 합니다. 사내망에서만 열리면 연결되지 않습니다.\n",
+            "• 본인 키가 든 주소가 claude.ai 계정에 저장됩니다.\n",
+            "• VS Code의 Claude 확장이 claude.ai 구독 계정으로 로그인되어 있어야 합니다.\n",
+        ):
+            put(line, "bullet")
+        for line in (
+            "① 웹 브라우저에서 claude.ai에 로그인합니다. VS Code의 Claude에 로그인한 것과 같은 계정이어야 합니다.\n",
+            "② 내 이름(프로필) 메뉴를 눌러 '설정'으로 들어갑니다.\n",
+            "③ '커넥터'(영문 화면: Connectors)를 누릅니다.\n",
+            "④ '사용자 지정 커넥터 추가'(영문 화면: Add custom connector)를 누릅니다.\n",
+        ):
+            put(line, "step")
+        picture("connect_b1_connectors.png")
+        for line in (
+            "⑤ 이름 칸에 알아보기 쉬운 이름을 적습니다. 예: utinfo-rag-personal\n",
+            "⑥ 주소(원격 MCP 서버 URL) 칸에 1단계의 [주소 복사]로 복사한 주소를 붙여넣습니다.\n",
+            "⑦ '추가'를 누릅니다. 공용 저장소도 쓰려면 이름을 utinfo-rag-shared로 바꿔 한 번 더 추가합니다.\n",
+        ):
+            put(line, "step")
+        picture("connect_b2_add_dialog.png")
+        put("⑧ VS Code를 완전히 껐다가 다시 켭니다. 같은 claude.ai 계정으로 로그인한 VS Code의 Claude에서도 이 커넥터를 "
+            "쓸 수 있습니다.\n", "step")
+        put("참고: 사용자 지정 커넥터 메뉴는 요금제나 회사(팀) 계정 관리자 설정에 따라 보이지 않을 수 있습니다. 메뉴가 "
+            "없으면 방법 A를 쓰세요.\n", "note")
+
+        # --- 연결 확인 ---
+        put("연결 확인하기\n", "h2")
+        for line in (
+            "① VS Code의 Claude 입력칸에 /mcp 를 입력하고 Enter를 누릅니다.\n",
+            "② 목록에서 utinfo-rag-personal(방법 B에서는 커넥터에 붙인 이름)이 연결됨(Connected)으로 보이는지 "
+            "확인합니다.\n",
+        ):
+            put(line, "step")
+        picture("connect_c1_mcp_status.png")
+        put("③ 시험 삼아 \"내 저장소에서 회의록 관련 문서 찾아줘\"처럼 물어봅니다. 처음 도구를 쓸 때 허락을 물으면 "
+            "허용을 누릅니다.\n", "step")
+        picture("connect_c2_try_search.png")
+
+        # --- 자주 나는 문제 ---
+        put("자주 나는 문제\n", "h2")
+        for title, body in (
+            ("401 (Unauthorized, 인증 실패)",
+             "키가 틀렸거나, 재발급해서 예전 키가 더 이상 쓰이지 않는 경우입니다. 이 프로그램 위쪽의 "
+             "'개인인증키 발급/재발급...'에서 키를 확인한 뒤 이 창을 다시 열어 새로 복사하고, 등록을 다시 하세요. "
+             "방법 A는 먼저 터미널에서  claude mcp remove utinfo-rag-personal  을 실행해 지운 뒤 다시 추가합니다. "
+             "방법 B는 claude.ai 커넥터 목록에서 지우고 다시 추가합니다."),
+            ("404 (Not Found)",
+             "주소가 틀린 경우입니다. 주소를 손으로 고치지 말고 1단계 버튼으로 다시 복사해서 등록하세요."),
+            ("502 / 503",
+             "서버가 잠시 멈췄거나 점검 중인 경우입니다. 잠시 뒤 다시 해 보고, 계속되면 담당자에게 알려 주세요."),
+            ("목록에 안 보이거나 바뀐 게 없음",
+             "VS Code를 완전히 껐다가 다시 켜세요. 방법 A로 등록한 것은 명령을 실행한 그 PC·그 사용자 계정에서만 "
+             "보입니다. 이미 있다는 안내가 나오면 위 remove 명령으로 지운 뒤 다시 추가하세요."),
+            ("커넥터가 연결 실패·끊김으로 보임",
+             "claude.ai 설정 > 커넥터에서 해당 커넥터를 다시 연결하거나, 지운 뒤 다시 추가하세요. 이 프로그램 위쪽의 "
+             "'개인키:' 상태가 정상(✓)인지도 확인하세요."),
+        ):
+            put("• " + title + "\n", "h3")
+            put(body + "\n", "bullet")
+        g["finish"]()
+
+    def _show_usage_guide(self):
+        """4.2.0: 도움말 > 프로그램 사용 방법 - 재디자인된 화면 기준(버튼·항목 이름은 실제 화면 문구 그대로)."""
+        g = self._open_guide_window("프로그램 사용 방법", f"{APP_DISPLAY_NAME} v{APP_VERSION}")
+        put, picture = g["put"], g["picture"]
+
+        logo = ui_theme.load_logo(connect_help.asset_path("utinfo_ci_navy_3x.png"), ui_theme.px(44),
+                                  master=g["win"])
+        if logo is not None:  # 밝은 배경에는 남보라(#31379e)로 칠한 CI
+            g["win"]._help_photos.append(logo)
+            g["text"].image_create("end", image=logo, padx=2, pady=4)
+            put("\n")
+        put("문서를 AI가 검색할 수 있게 벡터 저장소(Qdrant)에 등록하는 프로그램입니다. 위에서 아래로 "
+            "1 → 2 → 3 순서로 쓰면 됩니다.\n")
+        put("※ 그림은 설명용 그림으로, 실제 화면과 조금 다를 수 있습니다.\n", "note")
+
+        put("화면 구성\n", "h2")
+        picture("usage_01_overview.png")
+        for line in (
+            "① 맨 위 머리말: [개인인증키 발급/재발급...] · [설정...] · [도움말] 단추\n",
+            "② 그 아래 줄: 개인키 · 공용키 · 전략기획실키 상태(✓ 정상이면 등록 가능). 오른쪽 끝에 버전, 둘째 줄 오른쪽에 "
+            "새 버전 알림\n",
+            "③ 카드 1 '등록 대상 · 문서 정보'\n",
+            "④ 카드 2 '벡터저장소 파일등록'\n",
+            "⑤ 아래 고정 영역 3 '진행 · 결과'\n",
+        ):
+            put(line, "step")
+        put("그 밖의 카드(텍스트 등록, 삭제, 내 저장소 보기, 위키)는 위쪽 영역을 스크롤해서 봅니다. 위쪽 카드 영역과 "
+            "아래 '진행 · 결과' 사이의 경계를 마우스로 끌면 두 영역의 크기를 바꿀 수 있습니다.\n", "note")
+
+        put("처음 한 번: 개인인증키 받기\n", "h2")
+        put("① 머리말의 [개인인증키 발급/재발급...]을 누르고 그룹웨어 ID·비밀번호를 입력해 '발급'을 누릅니다.\n", "step")
+        put("② 발급된 주소는 설정에 자동으로 저장됩니다. 위쪽 줄에 '개인키: ✓ 정상'이 보이면 준비 끝입니다.\n", "step")
+
+        put("1. 등록 대상 · 문서 정보 입력\n", "h2")
+        picture("usage_02_meta.png")
+        for line in (
+            "① 저장할 곳을 체크합니다: '개인 저장소에 등록'(기본), '공용 저장소에 등록', '전략기획실 자료저장소 등록'. "
+            "여러 개를 체크하면 같은 내용이 모두에 저장됩니다.\n",
+            "② 사업명을 입력합니다(선택).\n",
+            "③ 프로젝트 코드를 입력합니다(선택, 예: 26-PRJ-0045 - 전각·소문자는 자동으로 반각 대문자로 바뀜). "
+            "이어서 문서유형·사업유형을 고릅니다.\n",
+            "④ 작성날짜는 📅 단추로 고르거나 YYYY-MM-DD로 적습니다(비우면 파일 수정일). 버전·태그(쉼표로 구분)도 "
+            "적을 수 있습니다.\n",
+            "⑤ 전에 입력한 값은 칸 오른쪽 ▼ 목록에 남습니다. [비우기]는 입력칸을, [입력 이력 지우기]는 목록을 지웁니다.\n",
+        ):
+            put(line, "step")
+        put("문서유형·사업유형이 비어 있으면 등록 전에 확인 창이 뜹니다. 사업명·프로젝트 코드는 선택 항목입니다.\n", "note")
+
+        put("2. 파일 등록 (끌어다 놓기 / 선택)\n", "h2")
+        picture("usage_03_drop.png")
+        for line in (
+            "① 탐색기에서 파일이나 폴더를 상자 안으로 끌어다 놓습니다(여러 개 가능).\n",
+            "② 또는 [파일 선택...] / [폴더 선택...]을 누릅니다. 놓거나 고르는 즉시 등록이 시작됩니다"
+            "(그래서 1단계를 먼저 합니다).\n",
+            "③ 문서 속 그림 글자까지 등록하려면 등록 전에 '이미지 처리(추출/OCR/캡션)'를 켭니다(느려짐, ⓘ에 필요한 "
+            "프로그램 안내).\n",
+        ):
+            put(line, "step")
+
+        put("3. 진행 화면 보는 법\n", "h2")
+        picture("usage_04_progress.png")
+        for line in (
+            "① 단계: 1. 파일 읽기 → 2. 변환/분할 → 3. 전송 → 4. 완료. 보라색 = 지금 단계, 초록색 = 끝난 단계, "
+            "빨간색 = 실패한 단계.\n",
+            "② 내 PC와 저장소 사이를 움직이는 점 = 지금 통신 중이라는 뜻입니다. 파랑 = 등록, 초록 = 받아오기(검색·목록), "
+            "빨강 = 삭제, 남색 = 위키 업로드. 가운데 글자는 지금 파일과 처리한 개수(예: 전송 50/75 청크)입니다.\n",
+            "③ 진행 막대와 % = 실제로 처리한 파일·페이지·청크 수로 계산한 값입니다. 막대가 좌우로 오가기만 하면 "
+            "아직 개수를 알 수 없는 단계(서버 연결 중, 검색·목록 조회·삭제)라는 뜻입니다.\n",
+            "④ 파일별 상태 색: 회색 대기 · 보라 진행 · 초록 완료 · 빨강 실패 · 주황 건너뜀(내용 없음 등). "
+            "막대 아래 오른쪽에 상태별 개수, 오른쪽 '진행 상태 / 오류'에 자세한 기록이 남습니다.\n",
+            "⑤ [업로드 중지]: 등록하는 동안에만 누를 수 있습니다. 아래 '업로드 중지하기'를 보세요.\n",
+        ):
+            put(line, "step")
+
+        put("업로드 중지하기\n", "h2")
+        for line in (
+            "① 진행 막대 옆 [업로드 중지]를 누르고, 확인 창에서 '예'를 누릅니다.\n",
+            "② 단추가 '중지하는 중…'으로 바뀝니다. 이미 서버로 보낸 묶음은 응답을 받은 뒤 멈추므로 몇 초~몇십 초 "
+            "걸릴 수 있습니다(그동안 프로그램은 멈추지 않습니다). 문서를 읽는 중이면 다음 페이지·그림에서, 보내는 "
+            "중이면 다음 묶음(25청크) 전에, 다시 시도하려고 기다리는 중이면 바로 멈춥니다.\n",
+            "③ 멈추면 결과가 파일별로 나옵니다: 완료(모두 저장) · 일부만 저장(앞부분만 저장됨) · 시작 안 함. 중지 "
+            "시점 파일을 읽기만 하고 아직 보내지 않았다면 '중지(저장 없음)'로 나옵니다.\n",
+        ):
+            put(line, "step")
+        picture("usage_06_stopped.png")
+        put("이미 저장된 분량은 지워지지 않고 서버에 남습니다. '일부만 저장'된 파일을 그대로 다시 등록하면 저장돼 "
+            "있던 앞부분이 한 번 더 저장(중복)됩니다. 깨끗하게 다시 올리려면 '벡터저장소 파일 단위삭제'로 그 파일을 "
+            "지운 뒤 등록하세요 - 이때 같은 파일을 예전에 정상 등록해 둔 내용도 함께 지워집니다(서버가 둘을 구분할 "
+            "수 없어서, 이 프로그램이 일부 저장분만 골라 자동으로 지우지는 않습니다). '시작 안 함' 파일은 아무것도 "
+            "저장되지 않았으니 그대로 다시 등록하면 됩니다.\n", "note")
+        put("등록 중에 창을 닫으면 같은 확인 창이 뜨고, 업로드가 멈춘 뒤에 창이 닫힙니다.\n", "note")
+
+        put("결과 확인\n", "h2")
+        picture("usage_05_result.png")
+        for line in (
+            "① 끝나면 진행 막대 아래에 요약이 나옵니다. 예: '완료: 파일 3/3개 · 텍스트 청크 42개 · 소요 25초'. "
+            "초록색 = 모두 완료, 주황색 = 일부 실패·중지됨, 빨간색 = 실패. 실패가 있으면 '원인: … → 다음 행동'이 "
+            "함께 나오니 그대로 따라 하세요.\n",
+            "② 파일별 상태 목록에서 어느 파일이 실패했는지 확인합니다(빨간색). 실패한 파일만 다시 등록하면 됩니다.\n",
+        ):
+            put(line, "step")
+        put("위쪽 줄의 '처리 시간(완료)'에 전체 걸린 시간이 남습니다.\n", "note")
+
+        put("그 밖의 기능\n", "h2")
+        for title, body in (
+            ("벡터저장소 텍스트 등록", "파일 없이 글을 바로 등록합니다. '제목:'을 적고(또는 [붙여넣기]) 아래 칸에 글을 "
+             "붙여넣은 뒤 [텍스트 등록]. 1단계의 저장소·메타정보가 그대로 적용됩니다."),
+            ("내 개인 저장소 보기", "[내 저장소 목록 보기...]를 누르면 내 저장소에 등록된 파일과 청크·이미지 수를 "
+             "보여 줍니다."),
+            ("벡터저장소 파일 단위삭제(되돌릴 수 없음)", "[파일 선택...]으로 등록했던 파일을 고르고 [삭제]. 1단계 "
+             "체크박스 중 정확히 하나만 체크된 저장소에서 지웁니다."),
+            ("키워드로 검색해서 삭제 (되돌릴 수 없음)", "'검색어:'를 넣고 [검색] → 목록에서 지울 항목 선택 → "
+             "[선택 항목 삭제]. 마찬가지로 체크박스는 하나만."),
+            ("위키 문서 등록 / URL 목록으로 위키 등록", "파일을 '위키 문서 등록' 카드의 상자에 끌어다 놓거나 [파일 선택...]으로 사내 "
+             "위키에 올립니다. URL 목록은 제목 한 줄·URL 한 줄을 번갈아 붙여넣고 [URL 위키에 업로드]."),
+            ("설정...", "저장소 주소(개인·공용·전략기획실), 위키 계정, Claude 데스크톱 MCP 연동을 바꿉니다."),
+            ("업데이트", "새 버전이 있으면 위쪽 둘째 줄 오른쪽에 '▲ 새 버전 있음'이 깜박입니다. 누르면 설치됩니다. "
+             "안 보이면 [도움말] > '업데이트 확인/설치'."),
+            ("VS Code의 Claude에서 쓰기", "[도움말] > 'VS Code의 Claude에 RAG 저장소 연결하기'를 따라 하세요."),
+        ):
+            put("• " + title + "\n", "h3")
+            put(body + "\n", "bullet")
+
+        put("자주 나는 문제\n", "h2")
+        for title, body in (
+            ("'개인키: ✗ URL 미설정'", "[개인인증키 발급/재발급...]으로 키를 받으세요."),
+            ("'개인키: ✗ 인증 실패' / 결과에 '키 인증에 실패'", "키가 바뀌었거나 틀렸습니다. [개인인증키 발급/재발급...]에서 "
+             "다시 받으세요."),
+            ("'연결 실패' / '서버에 연결하지 못했습니다'", "사내망·VPN 연결을 확인하고 잠시 뒤 다시 하세요."),
+            ("'이미 처리 중입니다'", "앞 작업이 끝날 때까지 기다리세요(아래 '진행 · 결과'에서 확인)."),
+            ("'정확히 하나만 체크하세요'", "삭제·검색은 1단계 체크박스를 하나만 켠 상태에서 합니다."),
+            ("끌어다 놓기가 안 됨", "[파일 선택...] / [폴더 선택...] 단추를 쓰세요."),
+            ("너무 오래 걸림", "'이미지 처리'가 켜져 있으면 느립니다. [업로드 중지]로 멈춘 뒤 끄고 다시 하세요."),
+        ):
+            put("• " + title + "\n", "h3")
+            put(body + "\n", "bullet")
+        g["finish"]()
+
+    def _build_connect_copy_box(self, parent, infos: dict, win) -> tk.Frame:
+        """안내 창 1단계의 주소/명령 복사 상자. 키가 든 실제 값은 클릭할 때 클립보드에만 넣는다(화면·로그에 쓰지 않음)."""
+        box = tk.Frame(parent, bg="white")
+
+        def copy(button, value, label):
+            if not value:
+                return
+            self.root.clipboard_clear()
+            self.root.clipboard_append(value)
+            button.config(text="복사됨!")
+            win.after(1500, lambda: button.winfo_exists() and button.config(text=label))
+
+        for store in ("personal", "shared"):
+            info = infos[store]
+            frame = tk.LabelFrame(box, text=connect_help.STORE_LABELS[store], bg="white", font=(KOREAN_FONT, 10, "bold"),
+                                  padx=8, pady=6)
+            frame.pack(fill="x", pady=(0, 6))
+            if info.ok:
+                tk.Label(frame, text="주소: " + info.display_url, bg="white", fg="#333333", font=(MONO_FONT, 9),
+                         anchor="w").pack(fill="x")
+            else:
+                if store == "shared" and info.reason == connect_help.REASON_NOT_SET:
+                    hint = "공용 저장소 주소가 설정되지 않았습니다(쓰지 않으면 건너뛰어도 됩니다)."
+                else:
+                    hint = (info.reason_text + " 위쪽 '개인인증키 발급/재발급...' 또는 '설정...'에서 키(주소)를 먼저 "
+                            "설정한 뒤 이 창을 다시 여세요.")
+                tk.Label(frame, text=hint, bg="white", fg="#c0392b", font=(KOREAN_FONT, 9), anchor="w",
+                         justify="left", wraplength=620).pack(fill="x")
+            row = tk.Frame(frame, bg="white")
+            row.pack(fill="x", pady=(4, 0))
+            state = "normal" if info.ok else "disabled"
+            buttons = [("명령 복사", info.command(), "방법 A(VS Code 터미널)에 붙여넣을 명령")]
+            if sys.platform == "win32":
+                buttons.append(("명령 복사(claude 명령이 없을 때)", info.command_bundled_windows(),
+                                "claude 명령을 찾을 수 없을 때 PowerShell 터미널에 붙여넣을 명령"))
+            buttons.append(("주소 복사", info.url, "방법 B(claude.ai 커넥터, 확인 필요)에 붙여넣을 주소"))
+            for label, value, tip in buttons:
+                b = tk.Button(row, text=label, state=state)
+                b.config(command=lambda b=b, v=value, l=label: copy(b, v, l))
+                b.pack(side="left", padx=(0, 6))
+                _add_tooltip(b, tip)
+            if info.ok:
+                # 버튼 바로 옆(아래)에 경고 - 복사한 값에 본인 키가 들어 있음
+                tk.Label(frame, text="⚠ " + self._CONNECT_HELP_KEY_WARNING, fg="#c0392b", bg="white",
+                         font=(KOREAN_FONT, 9, "bold"), anchor="w", justify="left",
+                         wraplength=620).pack(fill="x", pady=(4, 0))
+            elif store == "personal":
+                tk.Button(row, text="설정 열기...", command=self.open_settings_dialog).pack(side="left", padx=(6, 0))
+        return box
 
     def _show_image_processing_help(self):
         """"이미지 처리" 체크박스 옆 "ⓘ" 버튼(사용자 요청: "하일라이트가 없어서 사용자가
@@ -1938,22 +2435,28 @@ class App:
         # progress_queue에 dict가 아닌 값이 잘못 들어와 update_progress_display가 예외를 던진
         # 경우). 그래서 본문 전체를 try/finally로 감싸서, 무슨 일이 있어도 재예약만은 반드시
         # 일어나게 한다.
+        lines: list[str] = []
+        events: list = []
         try:
             try:
                 while True:
                     line = self.msg_queue.get_nowait()
                     # 4.0.2(QA m2): self.log()와 stdout(QueueWriter) 어느 쪽으로 들어온 문구든 화면에 넣기 직전에
                     # key= 값을 가린다(예외 메시지·URL에 키가 섞여 들어오는 경로를 한 곳에서 막음).
-                    self.listbox.insert("end", register.mask_secrets(line))
+                    masked = register.mask_secrets(line)
+                    lines.append(masked)
+                    self.listbox.insert("end", masked)
                     self.listbox.see("end")
             except queue.Empty:
                 pass
 
-            # 진행률은 짧은 시간에 여러 번 들어올 수 있어 마지막 값만 반영
+            # 진행률은 짧은 시간에 여러 번 들어올 수 있어 화면 숫자는 마지막 값만 반영
+            # (4.2.0: 파일별 상태 추적을 위해 받은 값은 모두 송수신 추적기에 넘긴다)
             latest = None
             try:
                 while True:
                     latest = self.progress_queue.get_nowait()
+                    events.append(latest)
             except queue.Empty:
                 pass
             if latest is not None:
@@ -1961,10 +2464,136 @@ class App:
                     self.update_progress_display(latest)
                 except Exception:
                     pass
+            # 4.2.0: 송수신 시각화 갱신(실패해도 로그/진행률 폴링은 계속)
+            try:
+                self._transfer_after_poll(lines, events)
+            except Exception:
+                app_logger.exception("송수신 표시 갱신 실패")
         finally:
             self.root.after(100, self.poll_queue)
 
+    # ---------------- 4.2.0: 데이터 송수신 시각화 ----------------
+    # 통신은 기존 작업 스레드가 그대로 하고, 여기 메서드는 모두 메인 스레드(poll_queue/after)에서만 불린다.
+    # 진행률·개수는 transfer_status.TransferTracker가 실제로 받은 값으로만 계산한다(모르면 불확정 표시).
+    _TRANSFER_STATUS_OPS = {
+        "처리 중": (transfer_status.OP_UPLOAD, "등록", "up", ui_theme.BRAND),
+        "위키 업로드 중": (transfer_status.OP_WIKI, "위키 업로드", "up", ui_theme.PURPLE),
+        "URL 위키 업로드 중": (transfer_status.OP_WIKI, "URL 위키 업로드", "up", ui_theme.PURPLE),
+        "삭제 중": (transfer_status.OP_DELETE, "삭제", "up", ui_theme.DANGER),
+        "검색 중": (transfer_status.OP_SEARCH, "검색", "down", ui_theme.SUCCESS),
+        "분류 조회 중": (transfer_status.OP_LIST, "위키 분류 조회", "down", ui_theme.SUCCESS),
+    }
+
+    def _transfer_target_text(self, op: str, title: str) -> str:
+        """흐름 그림 오른쪽에 쓸 대상 이름(주소·키 없이 이름만)."""
+        if op == transfer_status.OP_WIKI or "위키" in title:
+            return "위키"
+        if op == transfer_status.OP_UPLOAD:
+            names = [label for flag, label in zip(self.current_store_flags(), ("개인", "공용", "전략기획실")) if flag]
+            return "·".join(names) + " 저장소" if names else "저장소"
+        target = self.single_checked_store() or self.search_target
+        return f"{self._STORE_TARGET_LABELS.get(target, '')} 저장소".strip()
+
+    def _transfer_begin_for_status(self, status_text: str):
+        spec = self._TRANSFER_STATUS_OPS.get(status_text)
+        if spec is None:
+            return
+        op, title, direction, color = spec
+        self._transfer_begin(op, title, direction, color, self._transfer_target_text(op, title))
+
+    def _transfer_begin(self, op: str, title: str, direction: str, color: str, target: str) -> int:
+        self._transfer_token += 1
+        self._transfer_finish_pending = False
+        self.transfer.begin(op, time.time(), targets=target, title=title)
+        self._transfer_saved_progress = None
+        if op not in transfer_status.UPLOAD_OPS:
+            # 조회·검색·삭제는 진행률 숫자를 쓰지 않으므로 끝나면 원래 막대 값으로 되돌린다
+            self._transfer_saved_progress = (self.progress_bar["value"], self.progress_label.cget("text"))
+        self._progress_indeterminate()
+        self.transfer_result_label.config(text="")
+        self._transfer_file_rows = []
+        self.transfer_file_tree.delete(*self.transfer_file_tree.get_children())
+        self.transfer_view.set_state(
+            active=True, stages=list(self.transfer.stages), stage=self.transfer.current_stage_index(),
+            target=target, direction=direction, color=color, caption=self.transfer.caption(), result=None,
+        )
+        self._transfer_refresh_counts()
+        return self._transfer_token
+
+    def _progress_indeterminate(self):
+        if str(self.progress_bar.cget("mode")) != "indeterminate":
+            self.progress_bar.config(mode="indeterminate")
+            self.progress_bar.start(15)
+
+    def _progress_determinate(self):
+        if str(self.progress_bar.cget("mode")) == "indeterminate":
+            self.progress_bar.stop()
+            self.progress_bar.config(mode="determinate")
+
+    def _transfer_after_poll(self, lines: list, events: list):
+        tracker = self.transfer
+        if tracker.active:
+            changed = False
+            for info in events:
+                changed = tracker.on_progress(info) or changed
+            for line in lines:
+                changed = tracker.on_log(line) or changed
+            if changed:
+                self._transfer_refresh()
+        if self._transfer_finish_pending and self.msg_queue.empty() and self.progress_queue.empty():
+            self._transfer_finish()
+
+    def _transfer_refresh(self):
+        tracker = self.transfer
+        self.transfer_view.set_state(active=tracker.active, stage=tracker.current_stage_index(),
+                                     caption=tracker.caption())
+        self._transfer_refresh_counts()
+        rows = tracker.file_rows()[-300:]
+        if rows != self._transfer_file_rows:
+            tree = self.transfer_file_tree
+            tree.delete(*tree.get_children())
+            last = None
+            for name, status in rows:
+                last = tree.insert("", "end", text=name, values=(transfer_status.FILE_STATUS_LABELS[status],),
+                                   tags=(status,))
+            if last:
+                tree.see(last)
+            self._transfer_file_rows = rows
+
+    def _transfer_refresh_counts(self):
+        tracker = self.transfer
+        show = tracker.op in transfer_status.UPLOAD_OPS
+        counts = tracker.counts()
+        for key, lbl in self.transfer_count_labels.items():
+            lbl.config(text=f"● {transfer_status.FILE_STATUS_LABELS[key]} {counts.get(key, 0)}" if show else "")
+
+    def _transfer_finish(self, token: int | None = None):
+        if token is not None and token != self._transfer_token:
+            return  # 그 사이 다른 작업이 시작됨
+        self._transfer_finish_pending = False
+        tracker = self.transfer
+        if not tracker.active:
+            return
+        result = tracker.finish(time.time())
+        self._progress_determinate()
+        if self._transfer_saved_progress is not None:
+            value, label = self._transfer_saved_progress
+            self.progress_bar["value"] = value
+            self.progress_label.config(text=label)
+            self._transfer_saved_progress = None
+        self._transfer_refresh()
+        status = result["status"]
+        color = {transfer_status.RESULT_SUCCESS: ui_theme.SUCCESS, transfer_status.RESULT_PARTIAL: ui_theme.WARNING,
+                 transfer_status.RESULT_STOPPED: ui_theme.WARNING}.get(status, ui_theme.DANGER)
+        summary = tracker.summary_text()
+        self.transfer_result_label.config(text=summary, fg=color)
+        self.transfer_view.set_state(
+            active=False, stage=tracker.current_stage_index(), caption=summary.split("\n")[0],
+            result=status,
+        )
+
     def update_progress_display(self, info: dict):
+        self._progress_determinate()  # 4.2.0: 실제 값이 들어왔으므로 불확정 표시를 끝낸다
         file_index, file_total = info["file_index"], info["file_total"]
         unit_index, unit_total, unit_label = info["unit_index"], info["unit_total"], info["unit_label"]
 
@@ -2031,26 +2660,98 @@ class App:
         self._registration_start_time = time.time()
         self._registration_running = True
         self._record_doc_meta_use(doc_meta)
-        self._registration_stop_event.clear()
-        self.stop_registration_button.config(state="normal")
+        stop_event = self._new_upload_stop_event()
         self._tick_elapsed_time()
         # tkinter 변수는 메인 스레드에서 읽고, 백그라운드 스레드에는 순수 값만 넘긴다
         process_images = self.process_images_var.get()
         threading.Thread(
             target=self.run_registration,
-            args=(paths, process_images, personal, shared, proposal, doc_meta), daemon=True,
+            args=(paths, process_images, personal, shared, proposal, doc_meta, stop_event), daemon=True,
         ).start()
 
-    def stop_registration(self):
-        """상단 파일등록 영역의 "중지" 버튼(사용자 요청) - register.py의
-        register_targets가 파일 단위로 이 이벤트를 확인해서, 현재 처리 중인 파일은 끝까지
-        마치고 다음 파일 시작 전에 중단한다(즉시 중단은 아님 - 네트워크 저장 중간에 끊으면
-        일부만 저장되는 문제가 생길 수 있어 파일 경계에서만 멈추게 함)."""
-        if not self._registration_running:
+    STOP_BUTTON_TEXT = "업로드 중지"
+    STOP_BUTTON_STOPPING_TEXT = "중지하는 중…"
+    _STOP_CONFIRM_TEXT = (
+        "업로드를 중지할까요?\n\n"
+        "• 지금까지 서버에 저장된 분량(끝난 파일, 진행 중이던 파일의 앞부분)은 그대로 남습니다.\n"
+        "• 이미 보낸 요청은 응답을 받은 뒤에 멈추므로 몇 초~몇십 초 걸릴 수 있습니다.\n"
+        "• 끝나면 결과에 파일별로 '완료 / 일부만 저장 / 시작 안 함'이 표시됩니다."
+    )
+
+    def _new_upload_stop_event(self) -> threading.Event:
+        """업로드 시작 시 매번 새 중지 신호를 만든다(이전 작업의 늦은 중지 요청이 새 작업에 번지지 않게)."""
+        self._registration_stop_event = threading.Event()
+        self._registration_running = True
+        self.stop_registration_button.config(state="normal", text=self.STOP_BUTTON_TEXT)
+        return self._registration_stop_event
+
+    def _reset_stop_button(self, event: threading.Event | None = None):
+        """작업 종료 후(메인 스레드) - 다음 업로드를 바로 할 수 있게 버튼을 원래대로.
+        event: 끝난 작업의 중지 신호(세대 표시). 그 사이 새 업로드가 시작됐으면 새 작업의 버튼은 건드리지 않는다."""
+        if event is not None and event is not self._registration_stop_event:
             return
-        self._registration_stop_event.set()
-        self.stop_registration_button.config(state="disabled")
-        self.log("[알림] 중지 요청됨 - 현재 처리 중인 파일을 마치는 대로 중단합니다.")
+        try:
+            self.stop_registration_button.config(state="disabled", text=self.STOP_BUTTON_TEXT)
+        except tk.TclError:
+            pass
+
+    def stop_registration(self):
+        """'진행 · 결과' 카드의 [업로드 중지]. 확인 대화상자 → 중지 신호 → "중지하는 중…" → (작업이 멈추면)
+        결과 화면. 실제로 멈추는 지점은 register.py의 "업로드 중지(협조적 취소)" 설명 참고."""
+        event = self._registration_stop_event
+        if not self._registration_running or event.is_set():
+            return  # 업로드 중이 아니거나 이미 중지 요청함(연타 무시)
+        if not messagebox.askyesno("업로드 중지", self._STOP_CONFIRM_TEXT, icon="warning", default="no",
+                                   parent=self.root):
+            return
+        self._request_upload_stop(event)
+
+    def _request_upload_stop(self, event: threading.Event) -> bool:
+        # 확인 창을 띄운 사이에 작업이 끝났거나 새 작업이 시작됐으면(경합) 그 작업은 건드리지 않는다
+        if not self._registration_running or event is not self._registration_stop_event:
+            self.log("[알림] 중지하기 전에 등록이 이미 끝났습니다.")
+            return False
+        if event.is_set():
+            return True
+        self.log("[알림] 중지 요청됨 - 이미 보낸 요청의 응답을 받은 뒤 멈춥니다.")  # 작업 쪽 중지 기록보다 먼저 보이게
+        event.set()
+        self.transfer.stop_requested = True
+        self.stop_registration_button.config(state="disabled", text=self.STOP_BUTTON_STOPPING_TEXT)
+        self._status_base = "중지하는 중"
+        self._transfer_refresh()
+        return True
+
+    def _on_close_request(self):
+        """창 닫기(X). 업로드 중이면 [업로드 중지]와 같은 확인을 거쳐 중지한 뒤, 멈추면 닫는다."""
+        if not self._registration_running:
+            self.root.destroy()
+            return
+        if self._close_after_stop:
+            if messagebox.askyesno(
+                "강제로 닫기",
+                "아직 보낸 요청의 응답을 기다리는 중입니다.\n지금 닫으면 마지막 묶음이 저장됐는지 확인할 수 "
+                "없습니다. 그래도 닫을까요?", icon="warning", default="no", parent=self.root,
+            ):
+                self.root.destroy()
+            return
+        if not messagebox.askyesno(
+            "업로드 중지 후 닫기", "업로드 중입니다. 중지하고 창을 닫을까요?\n\n" + self._STOP_CONFIRM_TEXT.split("\n\n", 1)[1],
+            icon="warning", default="no", parent=self.root,
+        ):
+            return
+        if not self._registration_running:
+            self.root.destroy()
+            return
+        self._request_upload_stop(self._registration_stop_event)
+        self._close_after_stop = True
+        self.log("[알림] 업로드가 멈추면 창이 닫힙니다.")
+        self._close_when_stopped()
+
+    def _close_when_stopped(self):
+        if self._registration_running:
+            self.root.after(200, self._close_when_stopped)
+        else:
+            self.root.after(300, self.root.destroy)  # 작업 스레드의 마지막 화면 갱신 예약이 끝나도록 잠깐 둠
 
     @staticmethod
     def _format_elapsed(seconds: float) -> str:
@@ -2077,7 +2778,7 @@ class App:
 
     def run_registration(
         self, paths: list[Path], process_images: bool, personal: bool, shared: bool, proposal: bool,
-        doc_meta: dict | None = None,
+        doc_meta: dict | None = None, stop_event: threading.Event | None = None,
     ):
         register.PROCESS_IMAGES = process_images
         old_stdout, old_stderr = sys.stdout, sys.stderr
@@ -2090,7 +2791,7 @@ class App:
                 register.main(
                     paths, progress_callback=self.progress_queue.put,
                     personal=personal, shared=shared, proposal=proposal,
-                    stop_event=self._registration_stop_event, doc_meta=doc_meta,
+                    stop_event=stop_event, doc_meta=doc_meta,
                 )
             )
         except Exception as e:
@@ -2099,10 +2800,10 @@ class App:
         finally:
             sys.stdout = old_stdout
             sys.stderr = old_stderr
+            self._registration_running = False  # busy보다 먼저 - 새 업로드의 값을 뒤늦게 덮지 않게
             self.busy = False
-            self._registration_running = False
             self.root.after(0, lambda: self.status_label.config(text="● 대기 중", fg="#555555"))
-            self.root.after(0, lambda: self.stop_registration_button.config(state="disabled"))
+            self.root.after(0, self._reset_stop_button, stop_event)
 
     def _paste_from_clipboard(self, widget):
         try:
@@ -2146,35 +2847,42 @@ class App:
         self.file_progress_label.config(text="파일 -/-")
         self.unit_progress_label.config(text="")
         self._record_doc_meta_use(doc_meta)
+        self._registration_start_time = time.time()
+        stop_event = self._new_upload_stop_event()  # 4.2.0: 붙여넣은 텍스트 등록도 [업로드 중지] 가능
+        self._tick_elapsed_time()
         threading.Thread(
             target=self.run_pasted_registration,
-            args=(title, text, personal, shared, proposal, doc_meta), daemon=True,
+            args=(title, text, personal, shared, proposal, doc_meta, stop_event), daemon=True,
         ).start()
 
     def run_pasted_registration(
         self, title: str, text: str, personal: bool, shared: bool, proposal: bool,
-        doc_meta: dict | None = None,
+        doc_meta: dict | None = None, stop_event: threading.Event | None = None,
     ):
         old_stdout, old_stderr = sys.stdout, sys.stderr
         writer = QueueWriter(self.msg_queue)
         sys.stdout = writer
         sys.stderr = writer
         try:
-            asyncio.run(
+            stored = asyncio.run(
                 register.register_pasted_text(
                     title, text, progress_callback=self.progress_queue.put,
                     personal=personal, shared=shared, proposal=proposal, doc_meta=doc_meta,
+                    stop_event=stop_event,
                 )
             )
-            self.root.after(0, lambda: self.paste_text.delete("1.0", "end"))
-            self.root.after(0, lambda: self.paste_title_entry.delete(0, "end"))
+            if stored is not None and stored >= 0:  # 중지(-1)했으면 입력한 글을 지우지 않는다(다시 등록할 수 있게)
+                self.root.after(0, lambda: self.paste_text.delete("1.0", "end"))
+                self.root.after(0, lambda: self.paste_title_entry.delete(0, "end"))
         except Exception as e:
             self.log(f"[오류] {register.describe_exception(e)}")
         finally:
             sys.stdout = old_stdout
             sys.stderr = old_stderr
+            self._registration_running = False  # busy보다 먼저 - 새 업로드의 값을 뒤늦게 덮지 않게
             self.busy = False
             self.root.after(0, lambda: self.status_label.config(text="● 대기 중", fg="#555555"))
+            self.root.after(0, self._reset_stop_button, stop_event)
 
     def browse_delete_source(self):
         # 등록 때 파일 선택/드래그로 넘어가는 경로 형식(str(Path(...)))과 맞춰서
@@ -2377,6 +3085,9 @@ class App:
         tree.column("images", width=70, anchor="center")
         tree.pack(side="left", fill="both", expand=True)
         tree_scroll.config(command=tree.yview)
+        # 4.2.0: 목록 조회 동안 송수신 표시(저장소 -> 내 PC, 불확정 진행). 이 팝업은 busy를 쓰지 않으므로 직접 끝낸다.
+        transfer_token = self._transfer_begin(
+            transfer_status.OP_LIST, "내 저장소 목록 조회", "down", ui_theme.SUCCESS, "개인 저장소")
 
         def fetch():
             try:
@@ -2386,6 +3097,12 @@ class App:
                 data, error = None, register.describe_exception(e)
 
             def apply():
+                if transfer_token == self._transfer_token:
+                    if error:
+                        self.transfer.on_log(f"[오류] {error}")
+                    self._transfer_finish(transfer_token)
+                if not win.winfo_exists():
+                    return
                 if error:
                     status_var.set(f"조회 실패: {error}")
                     return
@@ -2810,7 +3527,7 @@ def main():
             ctypes.windll.user32.MessageBoxW(
                 0,
                 "이미 실행 중입니다. 실행 중인 창을 확인해주세요.",
-                "유티정보 벡터 등록 프로그램",
+                APP_DISPLAY_NAME,
                 0x40,  # MB_ICONINFORMATION
             )
         return

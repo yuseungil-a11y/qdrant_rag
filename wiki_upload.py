@@ -143,7 +143,7 @@ def upload_text_to_wiki(
     if category:
         body += f"\n\n[[분류:{category}]]"
     page = site.pages[title]
-    page.save(body, summary="Qdrant 문서 등록 프로그램에서 자동 업로드")
+    page.save(body, summary="유티정보 AI Vector 등록 프로그램에서 자동 업로드")
 
 
 def upload_paths_to_wiki(
@@ -176,20 +176,23 @@ def upload_paths_to_wiki(
     ok = 0
     for i, f in enumerate(files, start=1):
         title = f.stem
+        status = "failed"  # 진행 이벤트에 싣는 이 파일의 실제 결과("done"/"skipped"/"failed")
         try:
             text = extract_text(f)
             if not text.strip():
                 print(f"건너뜀(내용 없음): {f.name}")
+                status = "skipped"
             else:
                 attached_filename = None
                 if upload_attachment:
                     attached_filename = upload_file_attachment(
-                        site, f, "Qdrant 문서 등록 프로그램에서 자동 업로드"
+                        site, f, "유티정보 AI Vector 등록 프로그램에서 자동 업로드"
                     )
                 upload_text_to_wiki(site, title, text, category, attached_filename)
                 suffix = f" (첨부파일: {attached_filename})" if attached_filename else ""
                 print(f"업로드 완료: {title}{suffix}")
                 ok += 1
+                status = "done"
         except Exception as e:
             print(f"[오류] {f.name}: {e}")
 
@@ -197,7 +200,7 @@ def upload_paths_to_wiki(
             try:
                 progress_callback({
                     "file_index": i, "file_total": total, "file_name": f.name,
-                    "unit_index": 1, "unit_total": 1, "unit_label": "업로드",
+                    "unit_index": 1, "unit_total": 1, "unit_label": "업로드", "status": status,
                 })
             except Exception:
                 pass
@@ -276,6 +279,7 @@ def upload_sites_to_wiki(
 
     for i, (raw_title, url) in enumerate(pairs, start=1):
         doc_name = f"{date_prefix} {clean_wiki_title(raw_title)}"
+        status = "failed"
         try:
             body_text = scrape_url_content(url)
             safe_body = escape_mediawiki_brackets(body_text)
@@ -293,6 +297,7 @@ def upload_sites_to_wiki(
             page.save(wiki_content, summary=f"URL 붙여넣기 업로드 ({now_str})")
             print(f"업로드 완료: {doc_name} ({url})")
             ok += 1
+            status = "done"
         except Exception as e:
             print(f"[오류] {raw_title} ({url}): {e}")
 
@@ -300,7 +305,7 @@ def upload_sites_to_wiki(
             try:
                 progress_callback({
                     "file_index": i, "file_total": total, "file_name": doc_name,
-                    "unit_index": 1, "unit_total": 1, "unit_label": "업로드",
+                    "unit_index": 1, "unit_total": 1, "unit_label": "업로드", "status": status,
                 })
             except Exception:
                 pass

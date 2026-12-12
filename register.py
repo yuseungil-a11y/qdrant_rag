@@ -47,6 +47,7 @@ PATH에 있으면 자동으로 찾고, 없으면 config.json의 tesseract_cmd에
 """
 import asyncio
 import base64
+import contextvars
 import hashlib
 import io
 import json
@@ -1342,6 +1343,54 @@ UPLOAD_CONCURRENCY = 8  # 배치 툴이 없는 게이트웨이용 폴백: 개별
 STORE_MAX_RETRIES = 3  # 저장 실패 시 재시도 횟수 (배치 재시도 + 개별 폴백 재시도 각각에 적용)
 STORE_RETRY_DELAY = 2  # 재시도 사이 대기 시간(초)
 
+
+# ---------------------------------------------------------------
+# 4.2.0: 업로드 중지(협조적 취소)
+# ---------------------------------------------------------------
+# GUI의 [업로드 중지]가 threading.Event를 set하면, 작업 스레드가 아래 지점에서 스스로 멈춘다(스레드를 강제로
+# 죽이지 않는다): 파일 읽기/변환/OCR의 페이지·이미지 단위 진행 보고 때, 배치(묶음) 전송 사이, 재시도 대기
+# (event.wait로 즉시 깨어남), 다음 파일을 시작하기 전. 이미 서버로 보낸 요청은 끊지 않고 응답(또는 시간 초과)을
+# 기다린 뒤 멈춘다 - 그 묶음이 서버에 저장됐는지 모르는 채로 끊는 일을 막기 위해서다.
+# 서버(qdrant_store*_batch)는 항목마다 새 id(uuid4)로 저장하고 덮어쓰지 않으므로, 중지 시점까지 저장된 묶음은
+# 그대로 남는다(다시 등록하면 그만큼 중복된다 - 아래 register_targets의 안내 문구 참고).
+_STOP_EVENT: contextvars.ContextVar = contextvars.ContextVar("register_stop_event", default=None)
+# 지금 처리 중인 파일에서 실제로 서버 저장에 성공한 항목 수(저장소가 여러 곳이면 합계). 중지 시 "일부만 저장"
+# 판단에 쓴다.
+_STORED_COUNTER: contextvars.ContextVar = contextvars.ContextVar("register_stored_counter", default=None)
+
+
+class RegistrationStopped(BaseException):
+    """사용자가 업로드 중지를 요청함. 문서 처리 코드 곳곳의 `except Exception`(한 페이지·이미지 실패를 건너뛰는
+    용도)에 삼켜지지 않도록 BaseException을 상속한다 - register_targets/register_pasted_text가 잡는다."""
+
+
+def _stop_requested() -> bool:
+    event = _STOP_EVENT.get()
+    return event is not None and event.is_set()
+
+
+def _raise_if_stopped():
+    if _stop_requested():
+        raise RegistrationStopped()
+
+
+async def _wait_retry_or_stop(delay: float) -> bool:
+    """재시도 전 대기. 중지 요청이 오면 즉시 깨어나 True(중지됨)를 돌려준다. 예외는 던지지 않는다
+    (동시 저장(gather) 안에서도 안전하게 쓰려고)."""
+    event = _STOP_EVENT.get()
+    if event is None:
+        await asyncio.sleep(delay)
+        return False
+    if event.is_set():
+        return True
+    return await asyncio.to_thread(event.wait, delay)
+
+
+def _count_stored(n: int):
+    counter = _STORED_COUNTER.get()
+    if counter is not None and n:
+        counter["stored"] += n
+
 # 개인/공용 저장소는 서로 다른 MCP 서버(URL)일 수 있어 별도 연결이 필요하다.
 # (store_tool, mcp_url) 튜플로 "어디에 어떤 툴로 저장할지"를 나타낸다.
 StoreTarget = tuple[str, str]
@@ -1414,7 +1463,8 @@ async def _call_store_with_retry(session: ClientSession, store_tool: str, info: 
                 return True
             message = "\n".join(b.text for b in result.content if hasattr(b, "text")) or str(result)
         if attempt < STORE_MAX_RETRIES:
-            await asyncio.sleep(STORE_RETRY_DELAY)
+            if await _wait_retry_or_stop(STORE_RETRY_DELAY):
+                return False  # 중지 요청 - 재시도하지 않음(호출한 쪽이 중지로 처리)
     label = metadata.get("title") or metadata.get("source") or "?"
     page = metadata.get("page")
     where = f"{label}" + (f" ({page}페이지)" if page is not None else "")
@@ -1436,14 +1486,21 @@ async def _store_group_individually(
     async def store_one(info: str, metadata: dict):
         nonlocal done
         async with sem:
+            if _stop_requested():
+                return  # 중지 요청 후에는 새 요청을 보내지 않는다(이미 보낸 요청은 응답까지 기다림)
             ok = await _call_store_with_retry(session, store_tool, info, metadata)
         async with lock:
             done += 1
             if ok:
                 succeeded.append((info, metadata))
+                _count_stored(1)
             _report(progress_callback, done, total, unit_label)
 
     await asyncio.gather(*(store_one(info, metadata) for info, metadata in group))
+    # 동시 저장이 모두 끝난(또는 건너뛴) 뒤에 중지 처리. 이 묶음이 전부 저장됐으면 여기서 멈추지 않는다 - 뒤에 남은
+    # 묶음이 있으면 _store_in_batches가 다음 전송 전에 멈추고, 없으면 파일은 완료다.
+    if len(succeeded) < len(group):
+        _raise_if_stopped()
     return done, succeeded
 
 
@@ -1468,6 +1525,7 @@ async def _store_in_batches(
     succeeded: list[tuple[str, dict]] = []
 
     for start in range(0, total, batch_size):
+        _raise_if_stopped()  # 묶음 전송 사이에서 중지
         group = records[start:start + batch_size]
 
         if use_batch:
@@ -1483,11 +1541,13 @@ async def _store_in_batches(
                 if "Unknown tool" in last_message:
                     break
                 if attempt < STORE_MAX_RETRIES:
-                    await asyncio.sleep(STORE_RETRY_DELAY)
+                    if await _wait_retry_or_stop(STORE_RETRY_DELAY):
+                        raise RegistrationStopped()  # 재시도 대기 중 중지 - 이 묶음은 저장되지 않음
 
             if batch_ok:
                 done = min(start + batch_size, total)
                 succeeded.extend(group)
+                _count_stored(len(group))
                 _report(progress_callback, done, total, unit_label)
                 continue
 
@@ -1815,8 +1875,11 @@ async def register_file(
         if not PROCESS_IMAGES:
             print(f"건너뜀(이미지 처리 꺼짐): {path.name}")
             return
+        _raise_if_stopped()
         ocr_text = ocr_image(path)
+        _raise_if_stopped()
         caption = caption_image(path)
+        _raise_if_stopped()
         caption_ko = translate_to_korean(caption) if caption and TRANSLATE_CAPTION else ""
         meta = [{
             "page": None, "image_index": 1, "image_path": str(path),
@@ -1843,10 +1906,11 @@ async def register_targets(
     doc_meta: dict | None = None,
 ):
     """파일/폴더가 섞인 경로 목록을 받아 실제 파일 목록으로 펼친 뒤 등록.
-    stop_event(threading.Event)가 있고 set돼 있으면, 다음 파일을 시작하기 전에 멈춘다
-    (사용자 요청: "등록 시간이 너무 오래 걸리는 경우가 있어, 중지 버튼 만들어줘") - 현재
-    처리 중인 파일은 끝까지 마치고 나서 중단하므로 중간에 끊겨서 일부만 저장되는 일은
-    없다."""
+    stop_event(threading.Event)가 set되면 멈춘다. 4.2.0부터는 파일 경계뿐 아니라 파일 안(읽기/변환/OCR의
+    페이지·이미지 단위, 묶음 전송 사이, 재시도 대기)에서도 멈춘다(협조적 취소 - 위 "업로드 중지" 설명 참고).
+    중지 때문에 남은 작업을 두고 끝났으면 True를 돌려준다. 중지하면 파일별 결과를 로그로 남긴다(transfer_status가 해석):
+      "중지됨(일부만 저장): <파일> (저장된 항목 N개)" / "중지됨(저장 안 됨): <파일>" / "시작 안 함(중지): <파일>"
+    """
     files = []
     for target in targets:
         if not target.exists():
@@ -1866,38 +1930,97 @@ async def register_targets(
     total = len(files)
     failed_files: list[str] = []
     print(f"총 {total}개 파일 등록 시작...")
-    for i, f in enumerate(files):
-        if stop_event is not None and stop_event.is_set():
-            print(f"[안내] 사용자 요청으로 등록을 중단합니다 ({i}/{total}개 완료, 나머지 {total - i}개는 건너뜀).")
-            return
-
-        def _unit_progress(unit_index, unit_total, unit_label, i=i, f=f):
-            if progress_callback is None:
-                return
-            try:
-                progress_callback({
-                    "file_index": i + 1, "file_total": total, "file_name": f.name,
-                    "unit_index": unit_index, "unit_total": unit_total, "unit_label": unit_label,
-                })
-            except Exception:
-                pass
-
-        try:
-            await register_file(sessions, f, progress_callback=_unit_progress, doc_meta=doc_meta)
-        except Exception as e:
-            # 실사용 보고(2026-09-19): 파일 하나에서 예외(예: MCP 세션 TaskGroup 오류)가
-            # 나면 여기서 try/except 없이 그대로 위로 전파돼 register_targets 전체가
-            # 멈추고, 아직 처리 안 한 나머지 파일들은 시도조차 안 되고 있었다(37개 중 3번째
-            # 파일에서 멈춘 사례). 한 파일의 실패가 배치 전체를 막지 않도록 여기서 잡아
-            # 기록만 하고 다음 파일로 계속 진행한다.
-            print(f"[오류] {f.name} 등록 실패, 건너뛰고 계속 진행합니다: {describe_exception(e)}")
-            _log.exception("파일 등록 실패: %s", f)  # app.log에 전체 traceback까지 남김
-            failed_files.append(f.name)
-            continue
-        _unit_progress(1, 1, "완료")  # 세부 진행률을 못 받는 포맷(.doc/.txt 등)도 파일 완료 시 확실히 갱신
+    token = _STOP_EVENT.set(stop_event)
+    try:
+        for i, f in enumerate(files):
+            if stop_event is not None and stop_event.is_set():
+                _report_stopped(files, i, None, total)
+                return True
+            stopped_here = await _register_one_file(sessions, f, i, total, progress_callback, doc_meta, failed_files)
+            if stopped_here is not None:
+                _report_stopped(files, i, stopped_here, total)
+                return True
+    finally:
+        _STOP_EVENT.reset(token)
 
     if failed_files:
         print(f"[안내] {total}개 중 {len(failed_files)}개 파일 등록 실패(건너뜀): {', '.join(failed_files)}")
+
+
+# 중지 시 "시작 안 함" 파일 이름을 이 개수까지만 로그에 한 줄씩 남긴다(나머지는 개수만)
+STOPPED_LIST_MAX = 200
+
+
+def _report_stopped(files: list[Path], index: int, stored_in_current: int | None, total: int):
+    """중지 결과 로그. index = 중지된 파일 위치(stored_in_current가 None이면 그 파일은 시작 전)."""
+    first_unstarted = index
+    if stored_in_current is not None:
+        name = files[index].name
+        if stored_in_current > 0:
+            print(f"중지됨(일부만 저장): {name} (저장된 항목 {stored_in_current}개)")
+        else:
+            print(f"중지됨(저장 안 됨): {name}")
+        first_unstarted = index + 1
+    rest = files[first_unstarted:]
+    for f in rest[:STOPPED_LIST_MAX]:
+        print(f"시작 안 함(중지): {f.name}")
+    if len(rest) > STOPPED_LIST_MAX:
+        print(f"[안내] 시작 안 함 파일 {len(rest) - STOPPED_LIST_MAX}개는 목록 생략")
+    print(f"[안내] 사용자 요청으로 등록을 중단했습니다 (전체 {total}개 중 {index}개 처리 후 중지, "
+          f"시작 안 함 {len(rest)}개).")
+    if stored_in_current:
+        print("[안내] 일부만 저장된 파일은 다시 등록하면 이미 저장된 부분이 한 번 더 저장(중복)됩니다. 깨끗하게 "
+              "다시 올리려면 '벡터저장소 파일 단위삭제'로 그 파일을 지운 뒤 등록하세요(이 경우 같은 파일을 예전에 "
+              "등록해 둔 내용도 함께 지워집니다).")
+
+
+async def _register_one_file(sessions, f: Path, i: int, total: int, progress_callback, doc_meta, failed_files):
+    """파일 하나 등록. 중지되면 그 파일에서 저장에 성공한 항목 수(0 이상)를, 아니면 None을 돌려준다."""
+    def _unit_progress(unit_index, unit_total, unit_label, i=i, f=f, stored=None):
+        # 읽기/변환/OCR 단계의 진행 보고 지점에서 중지를 확인한다. 전송("저장"/"이미지 저장") 보고는 동시
+        # 저장 작업 안에서도 불리므로 여기서 멈추지 않는다(전송은 묶음 사이에서 따로 확인).
+        if unit_label in _STOP_CHECK_LABELS:
+            _raise_if_stopped()
+        if progress_callback is None:
+            return
+        try:
+            info = {
+                "file_index": i + 1, "file_total": total, "file_name": f.name,
+                "unit_index": unit_index, "unit_total": unit_total, "unit_label": unit_label,
+            }
+            if stored is not None:
+                info["stored"] = stored  # 이 파일에서 저장에 성공한 항목 수(저장소 합계)
+            progress_callback(info)
+        except Exception:
+            pass
+
+    counter = {"stored": 0}
+    counter_token = _STORED_COUNTER.set(counter)
+    _unit_progress(0, 1, "")  # 파일 시작 - 결과 로그보다 먼저 파일 번호를 알려야 같은 이름 파일이 구분된다
+    try:
+        _raise_if_stopped()
+        await register_file(sessions, f, progress_callback=_unit_progress, doc_meta=doc_meta)
+    except RegistrationStopped:
+        return counter["stored"]
+    except Exception as e:
+        # 실사용 보고(2026-09-19): 파일 하나에서 예외(예: MCP 세션 TaskGroup 오류)가
+        # 나면 여기서 try/except 없이 그대로 위로 전파돼 register_targets 전체가
+        # 멈추고, 아직 처리 안 한 나머지 파일들은 시도조차 안 되고 있었다(37개 중 3번째
+        # 파일에서 멈춘 사례). 한 파일의 실패가 배치 전체를 막지 않도록 여기서 잡아
+        # 기록만 하고 다음 파일로 계속 진행한다.
+        print(f"[오류] {f.name} 등록 실패, 건너뛰고 계속 진행합니다: {describe_exception(e)}")
+        _log.exception("파일 등록 실패: %s", f)  # app.log에 전체 traceback까지 남김
+        failed_files.append(f.name)
+        _unit_progress(1, 1, "", stored=counter["stored"])
+        return None
+    finally:
+        _STORED_COUNTER.reset(counter_token)
+    _unit_progress(1, 1, "완료", stored=counter["stored"])  # 세부 진행률을 못 받는 포맷(.doc/.txt 등)도 파일 완료 시 확실히 갱신
+    return None
+
+
+# 읽기/변환/OCR 단계 진행 보고(이 지점에서 중지 확인)
+_STOP_CHECK_LABELS = {"페이지", "슬라이드", "시트", "이미지"}
 
 
 async def main(
@@ -1907,7 +2030,7 @@ async def main(
 ):
     """personal/shared/proposal: 각각 개인/공용/제안서 자료 저장소 등록 여부. 여러 개가
     True면 같은 내용을 그만큼 여러 곳에 저장. stop_event는 register_targets에 그대로
-    전달됨(파일 단위 중지)."""
+    전달됨(4.2.0: 파일 안에서도 멈추는 협조적 취소)."""
     if isinstance(targets, Path):
         targets = [targets]
 
@@ -1951,11 +2074,11 @@ async def main(
             session = await stack.enter_async_context(ClientSession(read, write))
             await session.initialize()
             sessions.append((session, tool))
-        await register_targets(
+        stopped = await register_targets(
             sessions, targets, progress_callback=progress_callback, stop_event=stop_event, doc_meta=doc_meta,
         )
 
-    print("모든 작업 완료.")
+    print("작업을 중지했습니다." if stopped else "모든 작업 완료.")
     print(f"추출된 이미지는 여기 저장됨: {IMAGES_DIR}")
     print(f"Qdrant에 등록된 내용(텍스트+이미지 설명)은 여기서 확인 가능: {EXTRACTED_TEXT_DIR}")
 
@@ -1968,11 +2091,11 @@ def _sanitize_filename(name: str) -> str:
 async def register_pasted_text(
     title: str, text: str, progress_callback=None,
     personal: bool = True, shared: bool = False, proposal: bool = False,
-    doc_meta: dict | None = None,
+    doc_meta: dict | None = None, stop_event=None,
 ) -> int:
     """탐색기 파일이 아니라 GUI에 직접 붙여넣은 텍스트를 Qdrant에 등록. 등록된 청크 수 반환.
     personal/shared/proposal: 각각 개인/공용/제안서 자료 저장소 등록 여부. 여러 개가 True면
-    같은 내용을 그만큼 여러 곳에 저장."""
+    같은 내용을 그만큼 여러 곳에 저장. stop_event(4.2.0): 묶음 전송 사이·재시도 대기에서 중지."""
     title = title.strip() or datetime.now().strftime("붙여넣은 텍스트 %Y-%m-%d %H:%M:%S")
     source = f"(직접 입력) {title}"
 
@@ -2001,15 +2124,31 @@ async def register_pasted_text(
         except Exception:
             pass
 
-    async with AsyncExitStack() as stack:
-        sessions = []
-        for tool, url in store_targets:
-            mcp_streams = await stack.enter_async_context(streamablehttp_client(url))
-            read, write = mcp_streams[0], mcp_streams[1]
-            session = await stack.enter_async_context(ClientSession(read, write))
-            await session.initialize()
-            sessions.append((session, tool))
-        records = await register_text_chunks_raw(sessions, source, title, text, _unit_progress, doc_context)
+    stop_token = _STOP_EVENT.set(stop_event)
+    counter = {"stored": 0}
+    counter_token = _STORED_COUNTER.set(counter)
+    try:
+        async with AsyncExitStack() as stack:
+            sessions = []
+            for tool, url in store_targets:
+                mcp_streams = await stack.enter_async_context(streamablehttp_client(url))
+                read, write = mcp_streams[0], mcp_streams[1]
+                session = await stack.enter_async_context(ClientSession(read, write))
+                await session.initialize()
+                sessions.append((session, tool))
+            try:
+                _raise_if_stopped()
+                records = await register_text_chunks_raw(sessions, source, title, text, _unit_progress, doc_context)
+            except RegistrationStopped:
+                if counter["stored"]:
+                    print(f"중지됨(일부만 저장): {title} (저장된 항목 {counter['stored']}개)")
+                else:
+                    print(f"중지됨(저장 안 됨): {title}")
+                print("[안내] 사용자 요청으로 등록을 중단했습니다.")
+                return -1
+    finally:
+        _STORED_COUNTER.reset(counter_token)
+        _STOP_EVENT.reset(stop_token)
 
     write_extraction_dump_raw(_sanitize_filename(title), source, records, [])
     print(f"등록 완료({store_targets_label(store_targets)}): {title} (텍스트 {len(records)}청크)")

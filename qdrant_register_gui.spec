@@ -71,6 +71,15 @@ datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('win32com')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
+# 4.2.0: 도움말 안내 창 그림(help_images/*.png)과 회사 CI PNG(assets/*.png)를 번들 폴더(onedir는 _internal\)에 넣는다.
+# 앱은 connect_help.resource_base_dir()(frozen이면 sys._MEIPASS)로 찾는다. SVG 원본은 런타임에 쓰지 않아 넣지 않음.
+for _pattern, _dest in (('help_images/*.png', 'help_images'), ('assets/*.png', 'assets')):
+    _found = glob.glob(os.path.join(SPECPATH, _pattern))
+    if not _found:
+        raise SystemExit('번들 자원이 없습니다: ' + _pattern)
+    for _f in _found:
+        datas.append((_f, _dest))
+
 
 a = Analysis(
     ['gui.py'],

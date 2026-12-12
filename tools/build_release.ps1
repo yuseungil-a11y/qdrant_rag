@@ -166,6 +166,15 @@ if ($unexpected.Count -gt 0) {
 }
 Write-Log 'dist 구성 검사 통과: utinfo_vdr.exe + _internal'
 
+# --- 4.2.0: 안내 창 그림·회사 CI가 번들에 들어갔는지 확인(저장소의 PNG 목록과 _internal 비교) ---
+foreach ($res in @('help_images', 'assets')) {
+    $srcPngs = @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot $res) -Filter '*.png' -File | ForEach-Object { $_.Name })
+    if ($srcPngs.Count -eq 0) { throw "저장소에 $res\*.png가 없습니다." }
+    $missing = @($srcPngs | Where-Object { -not (Test-Path -LiteralPath (Join-Path $DistApp "_internal\$res\$_") -PathType Leaf) })
+    if ($missing.Count -gt 0) { throw ("번들에 빠진 자원($res): " + ($missing -join ', ')) }
+    Write-Log "번들 자원 확인: _internal\$res ($($srcPngs.Count)개)"
+}
+
 # --- Inno Setup 컴파일 ---
 $setupName = "utinfo_vdr-$AppVer$NameSuffix-setup"
 $setupExe = Join-Path $OutDir "$setupName.exe"
