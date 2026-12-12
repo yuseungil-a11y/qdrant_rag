@@ -132,6 +132,8 @@ def style_button(button: tk.Button, kind: str = "secondary") -> tk.Button:
         "ghost": (CARD_BG, ACCENT_SOFT, ACCENT),
     }[kind]
     base, hover, fg = colors
+    if sys.platform == "darwin" and kind == "primary":
+        fg = ACCENT  # Aqua 단추는 배경색을 무시해서 흰 글자가 안 보인다
     button.config(bg=base, activebackground=hover, fg=fg, activeforeground=fg)
     if kind == "primary":
         button.config(font=(tkfont.nametofont("TkDefaultFont").actual("family"), 10, "bold"),
