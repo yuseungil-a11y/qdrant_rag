@@ -123,6 +123,13 @@ def apply_theme(root: tk.Misc, korean_font: str) -> float:
     return _SCALE
 
 
+def wheel_steps(delta: int) -> int:
+    """<MouseWheel> delta를 스크롤 단위로. Windows는 120의 배수, macOS(매직마우스/트랙패드)는 ±1~수십."""
+    if sys.platform == "darwin":
+        return -delta
+    return int(-1 * (delta / 120))
+
+
 def style_button(button: tk.Button, kind: str = "secondary") -> tk.Button:
     """주요(primary, 파랑)·위험(danger, 빨강 글자)·보조(secondary) 단추 색과 마우스 올림 효과."""
     colors = {

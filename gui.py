@@ -89,7 +89,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.3.1"
+APP_VERSION = "4.3.2"
 # 4.2.0: 사용자에게 보이는 프로그램 이름(창 제목·머리말·안내 창). 내부 식별자(exe 이름 utinfo_vdr, 설치 AppId,
 # 설정/로그 위치, 단일 실행 잠금 등)는 기존 설치·자동 업데이트 호환을 위해 바꾸지 않는다.
 APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
@@ -98,6 +98,7 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.3.2", "(macOS) 매직마우스·트랙패드 두 손가락 스크롤이 안 되던 문제 수정"),
     ("4.3.1", "(macOS) 한글 입력 상태에서 Cmd+C/V/X/A가 안 되던 문제와 파란 단추 글씨가 안 보이던 문제 수정"),
     ("4.3.0", "이미지 처리 모델 선택 확대 - 글자 읽기(OCR)·그림 설명 각각 Tesseract/Ollama/LM Studio/Jan/llama.cpp 중 선택(기본값은 이전과 같음: 글자 읽기 Tesseract, 그림 설명 Ollama), 설정 > \"이미지 처리 모델\"에서 프로그램·서버 주소·모델 선택, 연결 시험, 실행·설치 상태와 받는 방법 안내, 업로드 시작 때 진행 로그에 사용 모델·상태 표시, 도움말 > \"이미지 처리 모델 연결 방법\" 안내 추가. 이 PC가 아닌 서버 주소(사내·인터넷)도 쓸 수 있으며, 저장할 때 확인창을 띄우고 설정 화면·진행 로그에 \"(외부 전송)\"으로 표시. 창 세로 길이를 작업 영역(작업 표시줄 제외)만큼 길게, 창 크기 조절·위/아래 경계 손잡이(●●●) 추가, 창 크기·위치·경계 위치를 다음 실행에 복원. 설정 창(Qdrant 저장소·위키·MCP 연동)과 메인 위키 카드에 연결 확인(확인 중… / ✓ 연결 정상 / ✗ 연결 실패: 원인 / 미설정) 표시, 위키 사이트 주소를 https:// 형식으로 표시, 키가 비어 있는 저장소는 \"미설정\"(회색)으로 표시, MCP 설정의 긴 항목 이름이 잘리던 문제 수정. 업로드 후 아무것도 저장되지 않은 실패 파일은 자동으로 최대 2번 다시 보냄(일부 저장·저장 여부 불확실·영구 오류는 중복 방지를 위해 안내만, 위키 제외). 위키 계정은 위키(문서등록) 탭 한 곳에서만 입력하고 Claude 데스크톱 MediaWiki 연결에도 함께 반영"),
     ("4.2.0", "프로그램 이름을 \"유티정보 AI Vector 등록 프로그램\"으로 변경, 회사 색상·로고를 쓴 밝은 카드형 화면(작은 화면·큰 배율 대응), 데이터 송수신 시각화(단계·진행 막대·흐름 그림·파일별 상태·완료 요약·실패 원인), [업로드 중지](파일 안에서도 멈춤, 결과에 완료/일부만 저장/시작 안 함 표시, 창 닫기도 같은 확인), 도움말 > \"프로그램 사용 방법\"·\"VS Code의 Claude에 RAG 저장소 연결하기\" 안내(설명용 그림, 내 저장소 주소·명령 복사 - 화면에는 키를 가려 표시)"),
@@ -692,6 +693,9 @@ class App:
         canvas = tk.Canvas(scroll_outer, highlightthickness=0, bg=PAGE)
         outer_scrollbar = tk.Scrollbar(scroll_outer, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=outer_scrollbar.set)
+        if sys.platform == "darwin":
+            # 기본 1단위는 창 높이의 1/10이라 delta를 그대로 곱하면 너무 빠르다
+            canvas.configure(yscrollincrement=ui_theme.px(5))
         outer_scrollbar.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
 
@@ -702,7 +706,7 @@ class App:
         # 마우스가 스크롤 영역 위에 있을 때만 휠 스크롤을 가로챈다 (하단 로그 리스트박스 등
         # 다른 위젯의 자체 휠 스크롤과 충돌하지 않도록 진입/이탈 시에만 bind_all).
         canvas.bind("<Enter>", lambda e: canvas.bind_all(
-            "<MouseWheel>", lambda ev: canvas.yview_scroll(int(-1 * (ev.delta / 120)), "units")
+            "<MouseWheel>", lambda ev: canvas.yview_scroll(ui_theme.wheel_steps(ev.delta), "units")
         ))
         canvas.bind("<Leave>", lambda e: canvas.unbind_all("<MouseWheel>"))
 
@@ -1129,7 +1133,7 @@ class App:
         def on_combo_wheel(event):
             # Combobox는 휠을 굴리면 선택값이 바뀐다 - 화면을 스크롤하다가 값이 모르게 바뀌지
             # 않도록 기본 동작을 막고 화면 스크롤만 한다.
-            canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            canvas.yview_scroll(ui_theme.wheel_steps(event.delta), "units")
             return "break"
 
         def make_combo(row, column, label, options_key, history_key, last_key):

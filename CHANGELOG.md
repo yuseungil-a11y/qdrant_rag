@@ -5,6 +5,13 @@
 - **minor**: 마이너 기능 변화
 - **patch**: 버그 수정
 
+## 4.3.2
+
+버그 수정(macOS 전용, Windows 동작 변화 없음).
+
+- **두 손가락 스크롤 안 됨**: 휠 처리가 `delta / 120`(Windows 기준)이라 macOS의 작은 delta는 0이 됐다.
+  `ui_theme.wheel_steps()`로 분리하고 macOS는 `-delta`, 스크롤 단위는 작게(`yscrollincrement`) 설정.
+
 ## 4.3.1
 
 버그 수정(macOS 전용, Windows 동작 변화 없음).
