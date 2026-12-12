@@ -184,38 +184,127 @@ def get_existing_server_config(server_key: str) -> dict:
     return data.get("mcpServers", {}).get(server_key, {})
 
 
-def save_server_config(server_key: str, field_values: dict[str, str], exe_path: str | None = None) -> list[Path]:
-    """field_values: 사용자가 입력한 (ENV_KEY -> 값) 중 이 서버의 fields에 해당하는 것만.
-    exe_path: kind="exe" 서버일 때 실행 파일 경로 (자동탐지됐거나 사용자가 지정한 값) - 필수.
-    기존 claude_desktop_config.json에서 이 서버 블록 하나만 만들거나 덮어쓰고, 다른 서버/다른
-    최상위 키는 절대 건드리지 않는다.
-    find_claude_config_paths()의 모든 후보 경로에 동일하게 저장한다 - Windows 패키지형 설치가
-    표준 경로와 별도 파일을 쓰는 경우(하드링크가 아닌 경우)에도 확실히 반영되도록 하기 위함
-    (2026-09-05 실사용 중 발견: 표준 경로에만 저장했더니 사용자가 실제로 확인한 Packages
-    경로 쪽 파일은 그대로였음). 실제로 저장에 성공한 경로 목록을 반환한다."""
+class SaveResult(list):
+    """저장에 성공한 경로 목록(list) + 실패한 경로 .failed = [(경로, 사유)]. 4.2.0 호출부(len/반복)와 호환."""
+
+    def __init__(self, saved=(), failed=()):
+        super().__init__(saved)
+        self.failed = list(failed)
+
+
+def _build_entry(server_key: str, old_entry, field_values: dict[str, str], exe_path: str | None,
+                 merge_existing: bool) -> dict:
     template = SERVER_TEMPLATES[server_key]
-    data = load_claude_config()
-    data.setdefault("mcpServers", {})
-
+    old_entry = old_entry if (merge_existing and isinstance(old_entry, dict)) else None
     env = dict(template.get("fixed_env", {}))
+    if old_entry is not None and isinstance(old_entry.get("env"), dict):
+        # 4.3.0: 병합할 때는 기존 블록의 env 값이 템플릿 고정값보다 우선(사용자가 바꿔 둔 값 보존, QA L-c),
+        # 입력한 계정 값(field_values)만 새 값으로 바꾼다
+        env.update(old_entry["env"])
     env.update(field_values)
-
     if template["kind"] == "npx":
         entry = {"command": template["command"], "args": list(template["args"]), "env": env}
     else:
         if not exe_path:
             raise ValueError("실행 파일 경로가 필요합니다.")
         entry = {"command": exe_path, "env": env}
+    if old_entry is not None:
+        entry = {**old_entry, **entry}  # args 등 그 밖의 키도 보존
+    return entry
 
-    data["mcpServers"][server_key] = entry
-    text = json.dumps(data, ensure_ascii=False, indent=2)
 
-    saved_paths = []
+def save_server_config(server_key: str, field_values: dict[str, str], exe_path: str | None = None,
+                       merge_existing: bool = False) -> SaveResult:
+    """field_values: 사용자가 입력한 (ENV_KEY -> 값) 중 이 서버의 fields에 해당하는 것만.
+    exe_path: kind="exe" 서버일 때 실행 파일 경로 (자동탐지됐거나 사용자가 지정한 값) - 필수.
+    이 서버 블록 하나만 만들거나 바꾸고, 다른 서버/다른 최상위 키는 절대 건드리지 않는다.
+
+    find_claude_config_paths()의 모든 후보 경로에 저장한다(Windows Store판 Packages 경로가 표준 경로와 별도 파일인
+    경우 대비, 2026-09-05). 4.3.0(QA M1): 예전에는 표준 경로 내용을 모든 후보에 그대로 덮어써 Store판 파일에만 있던 다른
+    블록이 지워졌다 - 이제 경로마다 그 파일을 따로 읽어 이 블록만 병합하고, 저장 전에 <파일>.bak으로 백업한 뒤 같은
+    폴더의 임시 파일에 써서 os.replace로 원자적으로 바꾼다. 읽을 수 없는(깨진) 파일은 건드리지 않고 failed에 남긴다.
+    파일이 아직 없는 후보 경로(Packages\Claude_* 폴더가 있는 경우)에는 기존처럼 새로 만든다.
+    반환: 저장 성공 경로 목록(SaveResult, .failed에 실패 경로와 사유). 모든 경로가 실패하면 RuntimeError."""
+    saved, failed = [], []
     for path in find_claude_config_paths():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        saved_paths.append(path)
-    return saved_paths
+        try:
+            if path.exists():
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                except Exception as e:
+                    failed.append((path, f"읽기 실패(파일이 깨졌거나 형식 오류 - 건드리지 않음): {type(e).__name__}"))
+                    continue
+                if not isinstance(data, dict):
+                    failed.append((path, "형식 오류(최상위가 객체가 아님 - 건드리지 않음)"))
+                    continue
+            else:
+                data = {}
+            servers = data.get("mcpServers")
+            if not isinstance(servers, dict):
+                servers = {}
+                data["mcpServers"] = servers
+            servers[server_key] = _build_entry(server_key, servers.get(server_key), field_values, exe_path,
+                                               merge_existing)
+            text = json.dumps(data, ensure_ascii=False, indent=2)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists():
+                shutil.copy2(path, path.with_name(path.name + ".bak"))
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, path)
+            saved.append(path)
+        except ValueError:
+            raise
+        except Exception as e:  # noqa: BLE001 - 경로별 결과로 보고
+            failed.append((path, f"쓰기 실패: {type(e).__name__}"))
+            try:
+                tmp = path.with_name(path.name + ".tmp")
+                if tmp.exists():
+                    tmp.unlink()
+            except Exception:
+                pass
+    if not saved:
+        raise RuntimeError("저장하지 못했습니다: " + "; ".join(f"{p} - {r}" for p, r in failed))
+    return SaveResult(saved, failed)
+
+
+# ---------------------------------------------------------------
+# 4.3.0: 위키 계정은 한 곳(설정 > 위키(문서등록) 탭)에서만 입력한다. 그 계정을 Claude 데스크톱 설정의 mediawiki 블록
+# (MEDIAWIKI_URL/USERNAME/PASSWORD)에도 함께 반영한다 - 실행 파일이 설정돼 있거나 블록이 이미 있을 때만.
+# ---------------------------------------------------------------
+def mediawiki_account() -> dict:
+    """Claude 설정의 mediawiki 계정 {"url","username","password"} (없으면 빈 값)."""
+    env = (get_existing_server_config("mediawiki") or {}).get("env") or {}
+    return {"url": str(env.get("MEDIAWIKI_URL") or ""), "username": str(env.get("MEDIAWIKI_USERNAME") or ""),
+            "password": str(env.get("MEDIAWIKI_PASSWORD") or "")}
+
+
+def mediawiki_target_exe() -> str | None:
+    """Claude 설정에 반영할 대상이 있으면 실행 파일 경로(블록의 command 또는 자동탐지), 없으면 None."""
+    existing = get_existing_server_config("mediawiki") or {}
+    if existing.get("command"):
+        return existing["command"]
+    if existing:
+        return None
+    return find_server_exe(SERVER_TEMPLATES["mediawiki"]["exe_candidates"])
+
+
+def mediawiki_block_exists() -> bool:
+    return bool(get_existing_server_config("mediawiki"))
+
+
+def save_mediawiki_account(api_url: str, username: str, password: str) -> list[Path] | None:
+    """위키 탭 계정을 Claude 설정 mediawiki 블록에 반영. 반영 대상이 없으면(실행 파일도 블록도 없음) None - 새 블록을
+    만들지 않는다. 다른 MCP 블록·이 블록의 다른 키는 보존(save_server_config merge_existing).
+    설정 파일을 읽지 못하면(깨짐) RuntimeError - "설정 없음"으로 오인하지 않게(QA L-d)."""
+    load_claude_config()  # 읽기 실패면 여기서 RuntimeError
+    exe = mediawiki_target_exe()
+    if not exe and not mediawiki_block_exists():
+        return None
+    if not exe:
+        raise ValueError("Claude 설정의 mediawiki 블록에 실행 파일 경로가 없습니다(MCP 연동 탭에서 지정).")
+    return save_server_config("mediawiki", {"MEDIAWIKI_URL": api_url, "MEDIAWIKI_USERNAME": username,
+                                            "MEDIAWIKI_PASSWORD": password}, exe_path=exe, merge_existing=True)
 
 
 def _file_sha256(path: str | Path) -> str | None:

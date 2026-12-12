@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
@@ -37,12 +38,15 @@ except ImportError:
     DND_AVAILABLE = False
 
 import connect_help
+import connection_checks
 import mcp_config_helper
 import register
 import self_update
 import transfer_status
 import ui_theme
+import vision_models
 import wiki_upload
+import window_layout
 
 # 자기업데이트 실패 원인을 추적하려고 처음엔 %TEMP% 기준 배치 스크립트 로그만 뒀는데,
 # tempfile.gettempdir()가 PC마다 다른 곳(알집/반디집 등이 재지정한 폴더)을 가리킬 수 있어
@@ -85,7 +89,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.2.0"
+APP_VERSION = "4.3.0"
 # 4.2.0: 사용자에게 보이는 프로그램 이름(창 제목·머리말·안내 창). 내부 식별자(exe 이름 utinfo_vdr, 설치 AppId,
 # 설정/로그 위치, 단일 실행 잠금 등)는 기존 설치·자동 업데이트 호환을 위해 바꾸지 않는다.
 APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
@@ -94,6 +98,7 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.3.0", "이미지 처리 모델 선택 확대 - 글자 읽기(OCR)·그림 설명 각각 Tesseract/Ollama/LM Studio/Jan/llama.cpp 중 선택(기본값은 이전과 같음: 글자 읽기 Tesseract, 그림 설명 Ollama), 설정 > \"이미지 처리 모델\"에서 프로그램·서버 주소·모델 선택, 연결 시험, 실행·설치 상태와 받는 방법 안내, 업로드 시작 때 진행 로그에 사용 모델·상태 표시, 도움말 > \"이미지 처리 모델 연결 방법\" 안내 추가. 이 PC가 아닌 서버 주소(사내·인터넷)도 쓸 수 있으며, 저장할 때 확인창을 띄우고 설정 화면·진행 로그에 \"(외부 전송)\"으로 표시. 창 세로 길이를 작업 영역(작업 표시줄 제외)만큼 길게, 창 크기 조절·위/아래 경계 손잡이(●●●) 추가, 창 크기·위치·경계 위치를 다음 실행에 복원. 설정 창(Qdrant 저장소·위키·MCP 연동)과 메인 위키 카드에 연결 확인(확인 중… / ✓ 연결 정상 / ✗ 연결 실패: 원인 / 미설정) 표시, 위키 사이트 주소를 https:// 형식으로 표시, 키가 비어 있는 저장소는 \"미설정\"(회색)으로 표시, MCP 설정의 긴 항목 이름이 잘리던 문제 수정. 업로드 후 아무것도 저장되지 않은 실패 파일은 자동으로 최대 2번 다시 보냄(일부 저장·저장 여부 불확실·영구 오류는 중복 방지를 위해 안내만, 위키 제외). 위키 계정은 위키(문서등록) 탭 한 곳에서만 입력하고 Claude 데스크톱 MediaWiki 연결에도 함께 반영"),
     ("4.2.0", "프로그램 이름을 \"유티정보 AI Vector 등록 프로그램\"으로 변경, 회사 색상·로고를 쓴 밝은 카드형 화면(작은 화면·큰 배율 대응), 데이터 송수신 시각화(단계·진행 막대·흐름 그림·파일별 상태·완료 요약·실패 원인), [업로드 중지](파일 안에서도 멈춤, 결과에 완료/일부만 저장/시작 안 함 표시, 창 닫기도 같은 확인), 도움말 > \"프로그램 사용 방법\"·\"VS Code의 Claude에 RAG 저장소 연결하기\" 안내(설명용 그림, 내 저장소 주소·명령 복사 - 화면에는 키를 가려 표시)"),
     ("4.1.0", "파일등록 \"메타정보\"에 사업명·프로젝트 코드 입력 추가(입력 이력 드롭다운, 마지막 입력값 기억, 본문 머리말·검색용 정보에 함께 저장, 프로젝트 코드는 전각·소문자를 반각 대문자로 통일)"),
     ("4.0.3", "로그 파일(app.log)에 개인 키가 든 서버 주소가 남던 문제 수정(HTTP 요청 기록·오류 기록의 키 가림), 오류 안내 창의 키 가림, 키 가림 규칙 보완(놓치던 표기는 가리고 monkey=·sort_key= 같은 일반 문구는 그대로), 업데이트 확인이 실패해도 새 버전 표시를 누르면 반응하도록 수정, 개인인증키 창 '복사'를 반복하면 문구가 계속 붙던 문제 수정, 키 상태를 다시 확인할 때 이전 툴팁 초기화·업데이트 확인 메뉴를 연달아 누를 때 진행 로그 중복 안내 생략, 예전 버전이 남긴 로그 파일(app.log·app.log.1 등)의 키도 시작 시 가림, 로그 기록 중 오류가 프로그램 동작에 영향을 주지 않도록 안전화"),
@@ -440,6 +445,10 @@ class App:
         "  Ollama 설치: https://ollama.com/download\n"
         "  설치 후 모델 받기: ollama pull moondream\n"
         "  Ollama가 꺼져있거나 모델이 없어도 OCR 텍스트만으로 등록됨\n\n"
+        "다른 프로그램 쓰기(4.3.0)\n"
+        "  [설정...] > '이미지 처리 모델'에서 글자 읽기·그림 설명 각각\n"
+        "  Tesseract/Ollama/LM Studio/Jan/llama.cpp를 고르고 [연결 시험]\n"
+        "  자세한 방법: [도움말] > '이미지 처리 모델 연결 방법'\n\n"
         "※ 둘 다 없어도 이미지 자체는 저장되고, 없는 기능만 건너뜁니다."
     )
 
@@ -451,11 +460,24 @@ class App:
         px = ui_theme.px
         root.title(f"{APP_DISPLAY_NAME} v{APP_VERSION}")
         screen_w, screen_h = root.winfo_screenwidth(), root.winfo_screenheight()
-        # 작은 화면(1366x768, 배율 150%면 실제 논리 크기는 더 작음)에서도 창이 화면을 넘지 않게
-        # 높이는 작업 표시줄·제목 표시줄 몫(약 130)을 빼고, 위치를 정해 창 아래가 작업 표시줄에 가리지 않게 한다
-        win_w, win_h = min(px(860), screen_w - 40), min(px(1000), screen_h - 130)
-        root.geometry(f"{win_w}x{win_h}+{max((screen_w - win_w) // 2, 0)}+10")
-        root.minsize(min(px(620), screen_w - 40), min(px(440), screen_h - 130))
+        # 4.3.0: 기본 높이는 작업 영역(작업 표시줄을 뺀 화면) 높이에 맞춰 최대한 길게(window_layout). 처음에는 제목줄·
+        # 메뉴줄 높이를 어림해 두고, 창이 뜬 뒤 실제 높이를 재서 창 아래 테두리·제목줄이 작업 영역 안에 들도록 다시
+        # 맞춘다(_fit_default_window). 저장된 크기·위치가 있고 화면 안이면 그것을 복원한다. maxsize는 두지 않는다.
+        self._work_area = window_layout.work_area(root)
+        saved_state = window_layout.parse_state(register.CONFIG.get("window_state"))
+        if saved_state and not window_layout.is_visible(saved_state, screen=(screen_w, screen_h)):
+            saved_state = None
+        self._saved_window_state = saved_state
+        if saved_state:
+            root.geometry(f"{saved_state['w']}x{saved_state['h']}+{saved_state['x']}+{saved_state['y']}")
+            self._normal_geometry = (saved_state["w"], saved_state["h"], saved_state["x"], saved_state["y"])
+        else:
+            w, h, x, y = window_layout.default_geometry(self._work_area, px(860), px(60), px(8))
+            root.geometry(f"{w}x{h}+{x}+{y}")
+            self._normal_geometry = (w, h, x, y)
+        root.minsize(min(px(620), screen_w - 40), min(px(440), self._work_area[3] - px(60)))
+        root.resizable(True, True)
+        root.bind("<Configure>", self._remember_normal_geometry, add="+")
 
         # 상단 주 메뉴바(사용자 요청) - 지금은 "도움말 > 프로그램 소개" 하나뿐이지만,
         # 앞으로 메뉴가 늘어날 걸 대비해 tk.Menu 구조로 둠.
@@ -468,6 +490,8 @@ class App:
         # 4.2.0: 등록한 저장소를 VS Code의 Claude(Claude Code 확장)에 연결하는 단계별 안내(그림 + 주소/명령 복사)
         help_menu.add_separator()
         help_menu.add_command(label="VS Code의 Claude에 RAG 저장소 연결하기", command=self._show_connect_vscode_help)
+        # 4.3.0: 이미지 처리 모델(Tesseract/Ollama/LM Studio/Jan/llama.cpp) 설치·연결 안내
+        help_menu.add_command(label="이미지 처리 모델 연결 방법", command=self._show_model_connect_guide)
         # 4.0.2: 상단 업데이트 표시를 못 찾거나 안 보일 때의 대체 진입 경로(사용자 보고 - 키 상태
         # 문구가 길어 업데이트 표시가 화면 밖으로 밀려 업데이트를 시작할 방법이 없었음).
         help_menu.add_separator()
@@ -556,13 +580,18 @@ class App:
 
         # 4.2.0: 위쪽(입력·기능 카드, 스크롤)과 아래쪽(진행·결과, 고정)을 위아래로 나누고 경계를 끌어서
         # 크기를 바꿀 수 있게 했다(작은 화면에서 로그/카드 비율 조절). 진행 상태 로그가 항상 보이는 구조는 그대로.
-        paned = tk.PanedWindow(root, orient="vertical", bg="#dfe5f0", bd=0, sashwidth=px(5), sashrelief="flat",
+        # 4.3.0: 경계를 두껍게(px(8)) 하고, 아래 영역 맨 위에 점 3개 손잡이(커서 ↕)를 둬서 끌기 쉽게 했다. 창을 늘리면
+        # 늘어난 높이가 위(입력 카드)와 아래(진행·로그)에 나뉜다(둘 다 stretch="always" - 로그·파일별 상태도 커짐).
+        paned = tk.PanedWindow(root, orient="vertical", bg="#dfe5f0", bd=0, sashwidth=px(8), sashrelief="flat",
                                showhandle=False, sashcursor="sb_v_double_arrow")
         paned.pack(side="top", fill="both", expand=True)
+        self.paned = paned
         scroll_outer = tk.Frame(paned, bg=PAGE)
         bottom_pane = tk.Frame(paned, bg=PAGE)
         paned.add(scroll_outer, stretch="always", minsize=px(110))
-        paned.add(bottom_pane, stretch="never", minsize=px(150))
+        paned.add(bottom_pane, stretch="always", minsize=px(150))
+        self.sash_grip = self._build_sash_grip(bottom_pane, paned)
+        self.sash_grip.pack(side="top", fill="x")
 
         # --- 아래 고정 영역: 진행 · 결과 카드 ---
         progress_card = ui_theme.RoundedCard(bottom_pane, "진행 · 결과", step="3", fill=True)
@@ -823,6 +852,12 @@ class App:
 
         # --- 위키 문서 등록 (wiki_upload.py, MediaWiki 자동 업로드) ---
         wiki_frame = card("위키 문서 등록", accent=ui_theme.PURPLE)
+        # 4.3.0: 위키 연결 상태(시작할 때 한 번, 설정 저장 후 다시 - "URL 목록으로 위키 등록" 카드와 공유)
+        self.wiki_status_labels = []
+        wiki_status = tk.Label(wiki_frame, text="위키: " + connection_checks.CHECKING_TEXT, anchor="w",
+                               font=(KOREAN_FONT, 9, "bold"), fg="#888888")
+        wiki_status.pack(fill="x", pady=(0, px(4)))
+        self.wiki_status_labels.append(wiki_status)
 
         self.wiki_drop_label = tk.Label(
             wiki_frame,
@@ -857,6 +892,10 @@ class App:
 
         # --- URL 목록으로 위키 등록 (sites.txt 형식을 파일 대신 텍스트박스에 붙여넣기) ---
         site_frame = card("URL 목록으로 위키 등록", accent=ui_theme.PURPLE)
+        site_wiki_status = tk.Label(site_frame, text="위키: " + connection_checks.CHECKING_TEXT, anchor="w",
+                                    font=(KOREAN_FONT, 9, "bold"), fg="#888888")
+        site_wiki_status.pack(fill="x", pady=(0, px(4)))
+        self.wiki_status_labels.append(site_wiki_status)
 
         site_label_row = tk.Frame(site_frame)
         site_label_row.pack(fill="x")
@@ -899,10 +938,24 @@ class App:
                 extra = px(60) if screen_h >= 900 else px(16)
                 want = progress_card.body.winfo_reqheight() + progress_card.chrome_height() + px(12) + extra
                 # 작은 화면(예: 1366x768에 배율 150%)에서는 아래 카드(로그 포함)를 우선 보여 주고 위쪽은 스크롤로 본다
-                paned.sash_place(0, 0, max(total - want, min(px(130), total // 2)))
+                y = max(total - want, min(px(130), total // 2))
+                saved = self._saved_window_state
+                if saved and saved.get("bottom"):  # 4.3.0: 지난번 경계 위치(아래 영역 높이) 복원
+                    y = total - saved["bottom"]
+                paned.sash_place(0, 0, min(max(y, px(110)), max(total - px(150), px(110))))
             except tk.TclError:
                 pass
-        root.after(200, place_sash)
+
+        def first_layout():
+            if self._saved_window_state is None:
+                self._fit_default_window()
+            elif self._saved_window_state.get("zoomed") and sys.platform == "win32":
+                try:
+                    root.state("zoomed")
+                except tk.TclError:
+                    pass
+            root.after(100, place_sash)
+        root.after(100, first_layout)
 
         # MCP 연동(PMS/그룹웨어/MediaWiki) 설정은 별도 섹션이 아니라 상단 "설정..." 버튼
         # 화면(탭)에 통합되어 있음 - open_settings_dialog() 참고.
@@ -928,6 +981,7 @@ class App:
         self._spinner_idx = 0
         self.root.after(100, self.poll_queue)
         threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
+        self.root.after(300, self._check_wiki_main_status)  # 4.3.0: 위키 연결 상태(시작할 때 한 번)
         update_failure = self_update.cleanup_stale_update_files()
         # 4.0.0: 설치 프로그램 방식 업데이트의 결과 판정(마커)과 _update 정리, 설치 상태 안내.
         # 시작 시 안내창들은 한 콜백에서 순서대로 띄운다(겹쳐 뜨지 않게).
@@ -1318,6 +1372,12 @@ class App:
                 0, lambda: self._set_key_status(label, status_widget, f"{label}키: ✓ 정상", "#2e7d32",
                                                 f"{label} 저장소 키 인증 정상"),
             )
+        elif result.get("state") == "not_set" and result.get("short") == "미설정":
+            # 4.3.0: 주소는 있지만 키가 비어 있음 - 실패(빨강)가 아니라 "미설정"(회색)
+            self.root.after(
+                0, lambda: self._set_key_status(label, status_widget, f"{label}키: 미설정", "#888888",
+                                                f"{label} 저장소 키가 비어 있습니다(설정 안 함)."),
+            )
         else:
             # 4.0.2: 라벨에는 짧은 문구(short), 전체 사유는 툴팁·진행 로그로. 사유는 key= 값을 가린 뒤 표시
             # (requests 예외 메시지에 요청 URL이 그대로 들어가 키가 화면에 보이던 문제, QA m2).
@@ -1531,7 +1591,7 @@ class App:
                 self.root.after(0, lambda: self.app_update_label.config(text="설치 프로그램 실행 중...", fg="#888888"))
                 self_update.run_installer_and_exit(setup_path, plan["installer"], APP_VERSION)
                 app_logger.info("설치 프로그램 실행됨 - 이 프로세스는 곧 종료됨(정상)")
-                self.root.after(0, self.root.destroy)
+                self.root.after(0, self._destroy_root)
                 return
             # 4.0.0(QA M1): zip 교체 방식은 쓰지 않는다(서명 우회 통로). decide_app_update는 installer
             # 말고는 업데이트 방법을 내지 않으므로 여기까지 오면 비정상 - 업데이트하지 않는다.
@@ -1842,7 +1902,8 @@ class App:
         ):
             put(line, "step")
         put("그 밖의 카드(텍스트 등록, 삭제, 내 저장소 보기, 위키)는 위쪽 영역을 스크롤해서 봅니다. 위쪽 카드 영역과 "
-            "아래 '진행 · 결과' 사이의 경계를 마우스로 끌면 두 영역의 크기를 바꿀 수 있습니다.\n", "note")
+            "아래 '진행 · 결과' 사이의 경계(점 3개 손잡이 ●●●)를 마우스로 끌면 두 영역의 크기를 바꿀 수 있습니다. 창 "
+            "가장자리를 끌어 창 크기도 바꿀 수 있고, 창 크기·위치·경계 위치는 다음 실행 때 그대로 열립니다.\n", "note")
 
         put("처음 한 번: 개인인증키 받기\n", "h2")
         put("① 머리말의 [개인인증키 발급/재발급...]을 누르고 그룹웨어 ID·비밀번호를 입력해 '발급'을 누릅니다.\n", "step")
@@ -1914,6 +1975,11 @@ class App:
             "초록색 = 모두 완료, 주황색 = 일부 실패·중지됨, 빨간색 = 실패. 실패가 있으면 '원인: … → 다음 행동'이 "
             "함께 나오니 그대로 따라 하세요.\n",
             "② 파일별 상태 목록에서 어느 파일이 실패했는지 확인합니다(빨간색). 실패한 파일만 다시 등록하면 됩니다.\n",
+            "③ 자동 재전송: 서버 응답 문제로 아무것도 저장되지 않은 파일은 끝난 뒤 자동으로 최대 2번(3초·10초 뒤) 다시 "
+            "보냅니다. 진행 화면에 '재시도 1/2'가 보이고, 결과에 '재시도로 성공 N개 · 최종 실패 M개'가 나옵니다. 일부만 저장된 "
+            "파일, 저장됐는지 알 수 없는 파일(응답을 못 받음), 다시 보내도 안 되는 오류(형식·암호·파일 없음·키 오류)는 중복을 "
+            "막기 위해 자동으로 보내지 않고 로그에 이유를 남깁니다. [업로드 중지]를 누르면 재전송도 멈춥니다. 위키 업로드는 "
+            "자동 재전송하지 않습니다.\n",
         ):
             put(line, "step")
         put("위쪽 줄의 '처리 시간(완료)'에 전체 걸린 시간이 남습니다.\n", "note")
@@ -1930,7 +1996,11 @@ class App:
              "[선택 항목 삭제]. 마찬가지로 체크박스는 하나만."),
             ("위키 문서 등록 / URL 목록으로 위키 등록", "파일을 '위키 문서 등록' 카드의 상자에 끌어다 놓거나 [파일 선택...]으로 사내 "
              "위키에 올립니다. URL 목록은 제목 한 줄·URL 한 줄을 번갈아 붙여넣고 [URL 위키에 업로드]."),
-            ("설정...", "저장소 주소(개인·공용·전략기획실), 위키 계정, Claude 데스크톱 MCP 연동을 바꿉니다."),
+            ("설정...", "저장소 주소(개인·공용·전략기획실), 위키 계정(위키(문서등록) 탭 한 곳에서만 입력 - 저장하면 Claude 데스크톱의 "
+             "MediaWiki 연결에도 함께 반영되고, Claude 앱을 재시작해야 적용), Claude 데스크톱 MCP 연동, 이미지 처리 모델(글자 읽기·"
+             "그림 설명 프로그램)을 바꿉니다. 이미지 처리 모델은 [도움말] > '이미지 처리 모델 연결 방법'을 보세요. "
+             "입력을 마치거나 [저장]·[연결 확인]을 누르면 칸 아래에 '✓ 연결 정상' / '✗ 연결 실패: 원인'이 나옵니다(실패해도 "
+             "저장은 됨, 비밀번호는 칸을 벗어날 때만 확인)."),
             ("업데이트", "새 버전이 있으면 위쪽 둘째 줄 오른쪽에 '▲ 새 버전 있음'이 깜박입니다. 누르면 설치됩니다. "
              "안 보이면 [도움말] > '업데이트 확인/설치'."),
             ("VS Code의 Claude에서 쓰기", "[도움말] > 'VS Code의 Claude에 RAG 저장소 연결하기'를 따라 하세요."),
@@ -2044,9 +2114,11 @@ class App:
         "윈도우 등록 프로그램에 저장소 편집 기능도 추가해")."""
         win = tk.Toplevel(self.root)
         win.title("설정")
-        win.geometry("680x540")
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        win.geometry(f"{min(ui_theme.px(720), sw - 40)}x{min(ui_theme.px(620), sh - 130)}")
         win.minsize(560, 400)
         win.transient(self.root)
+        self.settings_window = win
 
         notebook = ttk.Notebook(win)
         notebook.pack(fill="both", expand=True, padx=10, pady=10)
@@ -2060,24 +2132,32 @@ class App:
         ).pack(fill="x", padx=10, pady=(12, 0))
         personal_entry = tk.Entry(qdrant_tab)
         personal_entry.insert(0, register.CONFIG.get("mcp_url", ""))
-        personal_entry.pack(fill="x", padx=10, pady=(2, 10))
+        personal_entry.pack(fill="x", padx=10, pady=(2, 0))
         _bind_entry_placeholder(personal_entry, register.SAMPLE_MCP_URL)
+        personal_check = self._make_check_labels(qdrant_tab)
 
         tk.Label(
             qdrant_tab, text="공용 저장소 URL (mcp_url_shared):", anchor="w", font=(KOREAN_FONT, 10),
         ).pack(fill="x", padx=10, pady=(0, 0))
         shared_entry = tk.Entry(qdrant_tab)
         shared_entry.insert(0, register.CONFIG.get("mcp_url_shared", ""))
-        shared_entry.pack(fill="x", padx=10, pady=(2, 10))
+        shared_entry.pack(fill="x", padx=10, pady=(2, 0))
         _bind_entry_placeholder(shared_entry, register.SAMPLE_MCP_URL)
+        shared_check = self._make_check_labels(qdrant_tab)
 
         tk.Label(
             qdrant_tab, text="전략기획실 자료저장소 URL (mcp_url_proposal):", anchor="w", font=(KOREAN_FONT, 10),
         ).pack(fill="x", padx=10, pady=(0, 0))
         proposal_entry = tk.Entry(qdrant_tab)
         proposal_entry.insert(0, register.CONFIG.get("mcp_url_proposal", ""))
-        proposal_entry.pack(fill="x", padx=10, pady=(2, 10))
+        proposal_entry.pack(fill="x", padx=10, pady=(2, 0))
         _bind_entry_placeholder(proposal_entry, register.SAMPLE_MCP_URL)
+        proposal_check = self._make_check_labels(qdrant_tab)
+        qdrant_rows = [("personal", personal_entry, *personal_check), ("shared", shared_entry, *shared_check),
+                       ("proposal", proposal_entry, *proposal_check)]
+        self.qdrant_check_rows = qdrant_rows
+        for row in qdrant_rows:
+            self._bind_auto_check(win, [row[1]], [row[1]], lambda r=row: self._check_qdrant_entries(win, [r]))
 
         def save_qdrant_urls():
             # 플레이스홀더가 표시된 상태(사용자가 실제로 입력한 적 없음)면 빈 문자열로
@@ -2096,23 +2176,41 @@ class App:
             # 마치 재시작해야만 반영되는 것처럼 보였다 - 저장 성공 시 바로 재확인해서 갱신한다.
             self._mark_key_status_checking("개인", "공용", "전략기획실")
             threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
+            # 4.3.0: 저장 직후 각 칸을 시험해 칸 아래에 정상/실패 표시
+            self._check_qdrant_entries(win, qdrant_rows, force=True)
 
-        tk.Button(qdrant_tab, text="저장", command=save_qdrant_urls).pack(anchor="e", padx=10, pady=(4, 10))
+        qdrant_btns = tk.Frame(qdrant_tab)
+        qdrant_btns.pack(anchor="e", padx=10, pady=(4, 10))
+        tk.Button(qdrant_btns, text="연결 확인",
+                  command=lambda: self._check_qdrant_entries(win, qdrant_rows, force=True)).pack(side="left")
+        tk.Button(qdrant_btns, text="저장", command=save_qdrant_urls).pack(side="left", padx=(6, 0))
+        self._check_qdrant_entries(win, qdrant_rows)  # 창을 열 때 저장된 값도 한 번 확인
 
         # --- 탭 2: 위키 문서 등록 로그인 (wiki_upload.py가 mwclient로 직접 로그인할 때 씀) ---
         wiki_tab = tk.Frame(notebook)
         notebook.add(wiki_tab, text="위키(문서등록)")
 
         wiki_cfg = wiki_upload.get_wiki_config()
+        # 4.3.0: 위키 계정은 이 탭 한 곳에서만 입력한다. 이 프로그램에는 없고 Claude 데스크톱 설정(mediawiki)에만 계정이
+        # 있으면 그 값을 채워 보여 준다([저장]하면 이 프로그램에도 저장).
+        claude_account = self._claude_wiki_account()
+        prefilled_from_claude = False
+        if wiki_upload.wiki_credentials_missing(wiki_cfg) and claude_account["username"] and claude_account["password"]:
+            host, extra, err = wiki_upload.parse_wiki_site_input(claude_account["url"])
+            if not err:
+                wiki_cfg = dict(wiki_cfg, wiki_site_url=host, wiki_path=extra or wiki_cfg.get("wiki_path", ""),
+                                wiki_username=claude_account["username"], wiki_password=claude_account["password"])
+                prefilled_from_claude = True
 
         # 실사용 보고(2026-09-06): 위키 사이트 주소(wiki_site_url)를 바꿀 입력칸이 이 화면에
         # 아예 없었음 - 계정/비밀번호만 있고 주소는 config.json을 직접 열어야만 고칠 수
         # 있었음. wiki_path까지 함께 추가.
         tk.Label(
-            wiki_tab, text="위키 사이트 주소 (wiki_site_url):", anchor="w", font=(KOREAN_FONT, 10),
+            wiki_tab, text="위키 사이트 주소 (wiki_site_url, 예: https://pms.utinfo.co.kr):", anchor="w",
+            font=(KOREAN_FONT, 10),
         ).pack(fill="x", padx=10, pady=(12, 0))
         wiki_site_entry = tk.Entry(wiki_tab)
-        wiki_site_entry.insert(0, wiki_cfg.get("wiki_site_url", ""))
+        wiki_site_entry.insert(0, wiki_upload.display_wiki_site(wiki_cfg.get("wiki_site_url", "")))
         wiki_site_entry.pack(fill="x", padx=10, pady=(2, 10))
 
         tk.Label(
@@ -2143,18 +2241,74 @@ class App:
             command=lambda: wiki_pw_entry.config(show="" if wiki_pw_show_var.get() else "*"),
         ).pack(side="left", padx=(6, 0))
 
-        def save_wiki_login():
-            site_url = wiki_site_entry.get().strip()
-            if not site_url:
-                messagebox.showwarning("입력 필요", "위키 사이트 주소는 비워둘 수 없습니다.", parent=win)
+        wiki_check = self._make_check_labels(wiki_tab)
+        claude_sync_label = tk.Label(wiki_tab, text="", anchor="w", justify="left", font=(KOREAN_FONT, 9),
+                                     fg=ui_theme.SUBTEXT, wraplength=600)
+        claude_sync_label.pack(fill="x", padx=10)
+        if prefilled_from_claude:
+            claude_sync_label.config(text="Claude 데스크톱 설정에 있던 위키 계정을 불러왔습니다. [저장]하면 이 프로그램에도 "
+                                          "저장됩니다.", fg="#b26a00")
+        else:
+            claude_sync_label.config(text="이 계정은 Claude 데스크톱의 MediaWiki 연결에도 함께 쓰입니다(저장할 때 반영).")
+        wiki_entries = (wiki_site_entry, wiki_path_entry, wiki_user_entry, wiki_pw_entry)
+        self.wiki_settings_widgets = {"site": wiki_site_entry, "path": wiki_path_entry, "user": wiki_user_entry,
+                                      "password": wiki_pw_entry, "check_label": wiki_check[0],
+                                      "check_note": wiki_check[1], "claude_label": claude_sync_label}
+
+        def check_wiki(force=False):
+            host, _extra, err = wiki_upload.parse_wiki_site_input(wiki_site_entry.get())
+            if err:
+                wiki_check[0].config(text="✗ " + err, fg=connection_checks.COLORS[connection_checks.FAIL])
+                wiki_check[1].config(text="")
                 return
+            cfg = self._wiki_cfg_from_entries(*wiki_entries)
+            if wiki_upload.wiki_credentials_missing(cfg):
+                wiki_check[0].config(text="미설정 - 계정·비밀번호를 입력하면 확인합니다", fg="#888888")
+                return
+            self._start_check(win, wiki_check[0], wiki_check[1], self._wiki_check_job(cfg), sig_key="wiki",
+                              values=self._wiki_signature_values(cfg), force=force)
+
+        # 계정 잠금 방지: 비밀번호 칸은 칸을 벗어날 때만, 나머지는 1초 멈춤에도
+        self._bind_auto_check(win, wiki_entries[:3], wiki_entries, check_wiki)
+
+        def save_wiki_login():
+            host, path, moved, err = wiki_upload.resolve_site_and_path(wiki_site_entry.get(), wiki_path_entry.get())
+            if err:
+                messagebox.showwarning("위키 사이트 주소", err, parent=win)
+                return
+            decision = self._decide_claude_wiki_sync(win, host, path, wiki_user_entry.get().strip(), wiki_pw_entry.get())
+            if decision == "use_claude":  # Claude 설정의 계정을 이 프로그램에도 씀
+                acct = self._claude_wiki_account()
+                c_host, c_path, _m, c_err = wiki_upload.resolve_site_and_path(acct["url"], path)
+                if not c_err:
+                    host, path = c_host, c_path
+                for entry, value in ((wiki_user_entry, acct["username"]), (wiki_pw_entry, acct["password"])):
+                    entry.delete(0, "end")
+                    entry.insert(0, value)
+                moved = path != wiki_path_entry.get().strip()
+            if moved:
+                # 주소에 경로까지 붙여 넣은 경우(예: https://pms.utinfo.co.kr/mediawiki/) - 경로 칸으로 옮긴다
+                wiki_path_entry.delete(0, "end")
+                wiki_path_entry.insert(0, path)
+                self.log(f"[안내] 위키 주소에 붙어 있던 경로({path})를 위키 경로 칸으로 옮겼습니다.")
+            wiki_site_entry.delete(0, "end")
+            wiki_site_entry.insert(0, f"https://{host}")
             ok = wiki_upload.save_wiki_credentials(
                 wiki_user_entry.get().strip(), wiki_pw_entry.get(),
-                site_url=site_url, path=wiki_path_entry.get().strip(),
+                site_url=host, path=path,  # config에는 4.2.0처럼 호스트만 저장
             )
             self._log_config_saved("위키 설정", ok)
+            self._sync_claude_wiki(decision, host, path, wiki_user_entry.get().strip(), wiki_pw_entry.get(),
+                                   claude_sync_label)
+            # 메인 위키 카드도 같은 확인 결과로 갱신(같은 값이면 한 번만 시도 - 끝나면 양쪽에 반영)
+            self._check_wiki_main_status()
+            check_wiki()
 
-        tk.Button(wiki_tab, text="저장", command=save_wiki_login).pack(anchor="e", padx=10, pady=(4, 10))
+        wiki_btns = tk.Frame(wiki_tab)
+        wiki_btns.pack(anchor="e", padx=10, pady=(4, 10))
+        tk.Button(wiki_btns, text="연결 확인", command=lambda: check_wiki(force=True)).pack(side="left")
+        tk.Button(wiki_btns, text="저장", command=save_wiki_login).pack(side="left", padx=(6, 0))
+        check_wiki()  # 창을 열 때 저장된 값 확인(같은 값으로 이미 확인했으면 그 결과만 표시)
 
         # --- 탭 3: MCP 연동 (Claude 데스크톱 앱의 claude_desktop_config.json) ---
         # 명시적 사용자 요청: "config MCP를 연동하려면 비 개발자가 설정하기 너무 어려워
@@ -2186,10 +2340,767 @@ class App:
         for server_key in mcp_config_helper.SERVER_TEMPLATES:
             self._build_mcp_server_section(mcp_tab, server_key)
 
+        # --- 탭 4 (4.3.0): 이미지 처리 모델(글자 읽기 / 그림 설명) ---
+        self._build_image_model_tab(notebook, win)
+
         tk.Button(win, text="닫기", command=win.destroy).pack(anchor="e", padx=10, pady=(0, 10))
 
         if initial_tab is not None:
             notebook.select(initial_tab)
+
+    # ------------------------------------------------------------------
+    # 4.3.0: 설정 > "이미지 처리 모델" (글자 읽기 / 그림 설명 각각 프로그램·주소·모델 선택, 연결 시험, 상태 안내)
+    # 통신(모델 목록·연결 시험·Tesseract 확인)은 작업 스레드에서 하고, 결과는 큐로 받아 Tk 메인 스레드(after)에서만
+    # 화면에 반영한다. 이 PC가 아닌 서버 주소는 저장 전에 확인창(기본 '아니요')을 띄우고 "(외부 전송)"으로 표시한다.
+    # ------------------------------------------------------------------
+    _ROLE_TITLES = {
+        vision_models.ROLE_OCR: "글자 읽기 (OCR - 그림 속 글자를 글로 옮김)",
+        vision_models.ROLE_CAPTION: "그림 설명 (캡션 - 그림이 무엇을 뜻하는지 설명)",
+    }
+
+    def _build_image_model_tab(self, notebook, win):
+        outer = tk.Frame(notebook)
+        notebook.add(outer, text="이미지 처리 모델")
+        tk.Label(
+            outer,
+            text="문서 속 그림을 처리할 프로그램과 모델을 고릅니다. 서버 주소가 이 PC(localhost)가 아니면 문서 속 "
+                 "그림이 그 서버로 전송되므로(외부 전송), 저장할 때 한 번 더 확인합니다.",
+            fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9), anchor="w", wraplength=640, justify="left",
+        ).pack(fill="x", padx=10, pady=(8, 2))
+        top_row = tk.Frame(outer)
+        top_row.pack(fill="x", padx=10, pady=(0, 4))
+        ui_theme.make_button(top_row, "매뉴얼 열기 (이미지 처리 모델 연결 방법)", self._show_model_connect_guide,
+                             kind="ghost").pack(side="left")
+
+        canvas = tk.Canvas(outer, highlightthickness=0)
+        scrollbar = tk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True, padx=(10, 0))
+        body = tk.Frame(canvas)
+        body_window = canvas.create_window((0, 0), window=body, anchor="nw")
+        body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfig(body_window, width=e.width))
+
+        self.image_model_widgets = {}
+        for role in (vision_models.ROLE_OCR, vision_models.ROLE_CAPTION):
+            self._build_image_model_section(body, role, win)
+
+    def _build_image_model_section(self, parent, role: str, win):
+        saved = register.image_model_settings(role)
+        keys = list(vision_models.provider_keys_for(role))
+        labels = [vision_models.provider_label(k) for k in keys]
+        frame = tk.LabelFrame(parent, text=self._ROLE_TITLES[role], font=(KOREAN_FONT, 10, "bold"), padx=10, pady=6)
+        frame.pack(fill="x", padx=(0, 10), pady=(4, 8))
+        frame.columnconfigure(1, weight=1)
+
+        tk.Label(frame, text="프로그램:", anchor="w").grid(row=0, column=0, sticky="w", pady=2)
+        provider_var = tk.StringVar(value=vision_models.provider_label(saved.provider))
+        provider_box = ttk.Combobox(frame, textvariable=provider_var, values=labels, state="readonly", width=28)
+        provider_box.grid(row=0, column=1, sticky="w", pady=2)
+
+        url_label = tk.Label(frame, text="서버 주소:", anchor="w")
+        url_label.grid(row=1, column=0, sticky="w", pady=2)
+        url_entry = tk.Entry(frame)
+        url_entry.grid(row=1, column=1, sticky="ew", pady=2)
+        default_btn = ui_theme.make_button(frame, "기본값", None)
+        default_btn.grid(row=1, column=2, sticky="w", padx=(6, 0))
+
+        model_label = tk.Label(frame, text="모델:", anchor="w")
+        model_label.grid(row=2, column=0, sticky="w", pady=2)
+        model_var = tk.StringVar(value=saved.model)
+        model_box = ttk.Combobox(frame, textvariable=model_var, values=[], width=40)
+        model_box.grid(row=2, column=1, sticky="ew", pady=2)
+        refresh_btn = ui_theme.make_button(frame, "설치 목록 불러오기", None)
+        refresh_btn.grid(row=2, column=2, sticky="w", padx=(6, 0))
+
+        key_label = tk.Label(frame, text="API 키(선택):", anchor="w")
+        key_label.grid(row=3, column=0, sticky="w", pady=2)
+        key_entry = tk.Entry(frame, show="*")
+        key_entry.grid(row=3, column=1, sticky="ew", pady=2)
+        _add_tooltip(key_entry, "LM Studio·Jan·llama-server에서 API 키(인증)를 켠 경우에만 넣습니다. 비워 두면 키 없이 "
+                                "연결합니다. 키는 화면·로그에 보이지 않습니다.")
+
+        btn_row = tk.Frame(frame)
+        btn_row.grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 2))
+        test_btn = ui_theme.make_button(btn_row, "연결 시험", None, kind="primary")
+        test_btn.pack(side="left")
+        save_btn = ui_theme.make_button(btn_row, "저장", None)
+        save_btn.pack(side="left", padx=(6, 0))
+
+        status_label = tk.Label(frame, text="상태: [연결 시험]을 누르면 확인합니다", anchor="w", fg=ui_theme.SUBTEXT,
+                                justify="left", wraplength=600)
+        status_label.grid(row=5, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        hint_label = tk.Label(frame, text="", anchor="w", fg=ui_theme.TEXT, justify="left", wraplength=600,
+                              font=(KOREAN_FONT, 9))
+        hint_label.grid(row=6, column=0, columnspan=3, sticky="w")
+        hint_row = tk.Frame(frame)
+        hint_row.grid(row=7, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        copy_btn = ui_theme.make_button(hint_row, "명령 복사", None)
+        if role == vision_models.ROLE_OCR:
+            tk.Label(frame, text="비전 모델을 고르면 실패할 때 Tesseract로 대신 읽습니다(진행 상태 로그에 표시). 한글 인식 "
+                                 "품질은 모델마다 다르니 몇 개 문서로 먼저 시험해 보세요.",
+                     fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9), anchor="w", justify="left",
+                     wraplength=600).grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        else:
+            tk.Label(frame, text="그림 설명은 영어로 만든 뒤 한글로 번역해 함께 저장합니다(Ollama는 번역 모델 "
+                                 f"{register.TRANSLATE_MODEL}, 다른 프로그램은 같은 모델로 번역).",
+                     fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9), anchor="w", justify="left",
+                     wraplength=600).grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+        state = {"provider": saved.provider, "busy": False}
+        w = {
+            "frame": frame, "provider_box": provider_box, "provider_var": provider_var, "url_entry": url_entry,
+            "url_label": url_label, "model_box": model_box, "model_var": model_var, "key_entry": key_entry,
+            "test_btn": test_btn, "save_btn": save_btn, "refresh_btn": refresh_btn, "default_btn": default_btn,
+            "status_label": status_label, "hint_label": hint_label, "copy_btn": copy_btn, "state": state,
+        }
+        self.image_model_widgets[role] = w
+
+        def current_provider() -> str:
+            label = provider_var.get()
+            for k in keys:
+                if vision_models.provider_label(k) == label:
+                    return k
+            return keys[0]
+
+        def set_entry(entry, value):
+            entry.config(state="normal")
+            entry.delete(0, "end")
+            entry.insert(0, value)
+
+        def show_fields(provider: str, initial: bool = False):
+            is_server = vision_models.is_server_provider(provider)
+            same = provider == saved.provider
+            if is_server:
+                url_label.config(text="서버 주소:")
+                set_entry(url_entry, saved.url if same else vision_models.default_url(provider))
+                default_btn.config(state="normal")
+                model_box.config(state="normal")
+                refresh_btn.config(state="normal")
+                if not initial:
+                    model_var.set(saved.model if same else "")
+                model_box.config(values=[])
+                key_ok = provider != "ollama"
+                set_entry(key_entry, saved.api_key if (same and key_ok) else "")
+                key_entry.config(state="normal" if key_ok else "disabled")
+            else:  # Tesseract: 서버 대신 실행 파일 경로
+                url_label.config(text="Tesseract 경로:")
+                set_entry(url_entry, str(register.CONFIG.get("tesseract_cmd", "")))
+                default_btn.config(state="disabled")
+                model_var.set("")
+                model_box.config(state="disabled")
+                refresh_btn.config(state="disabled")
+                set_entry(key_entry, "")
+                key_entry.config(state="disabled")
+            status_label.config(text="상태: [연결 시험]을 누르면 확인합니다", fg=ui_theme.SUBTEXT)
+            hint_label.config(text="")
+            copy_btn.pack_forget()
+            state["provider"] = provider
+
+        provider_box.bind("<<ComboboxSelected>>", lambda e: show_fields(current_provider()))
+        default_btn.config(command=lambda: set_entry(url_entry, vision_models.default_url(current_provider())))
+        show_fields(saved.provider, initial=True)
+
+        def run_check(fill_models: bool):
+            if state["busy"]:
+                return
+            provider = current_provider()
+            if vision_models.is_server_provider(provider):
+                url = vision_models.normalize_base_url(provider, url_entry.get())
+                ok, reason = vision_models.validate_server_url(url)
+                if not ok:
+                    status_label.config(text="상태: 시험하지 않음 - " + reason, fg=ui_theme.DANGER)
+                    return
+                model, api_key = model_var.get().strip(), key_entry.get()
+                job = lambda: vision_models.check_status(provider, url, model, api_key)  # noqa: E731
+            else:
+                job = register.tesseract_status
+            state["busy"] = True
+            test_btn.config(state="disabled")
+            refresh_btn.config(state="disabled")
+            status_label.config(text="상태: 확인하는 중…", fg=ui_theme.SUBTEXT)
+            self._run_in_worker(win, job, lambda result: apply_result(provider, result, fill_models))
+
+        def apply_result(provider, result, fill_models):
+            if not frame.winfo_exists():
+                return
+            state["busy"] = False
+            test_btn.config(state="normal")
+            if vision_models.is_server_provider(state["provider"]):
+                refresh_btn.config(state="normal")
+            if provider != state["provider"]:
+                return  # 확인하는 사이에 프로그램을 바꿈 - 예전 결과는 버린다
+            if isinstance(result, BaseException):
+                status_label.config(text=f"상태: 확인 실패({type(result).__name__})", fg=ui_theme.DANGER)
+                return
+            text, color, hint, cmd = self._image_model_status_view(provider, result, model_var.get().strip())
+            dest = vision_models.transfer_label(url_entry.get()) if vision_models.is_server_provider(provider) else ""
+            if dest:
+                text += f"\n전송 대상: {dest}"
+            status_label.config(text=text, fg=color)
+            hint_label.config(text=hint)
+            if isinstance(result, vision_models.ServerStatus) and result.models:
+                model_box.config(values=result.models)
+                if fill_models and not model_var.get().strip() and len(result.models) == 1:
+                    model_var.set(result.models[0])
+            if cmd:
+                copy_btn.config(text="명령 복사", command=lambda: self._copy_to_clipboard(copy_btn, cmd, "명령 복사"))
+                copy_btn.pack(side="left")
+            else:
+                copy_btn.pack_forget()
+
+        def save():
+            provider = current_provider()
+            if vision_models.is_server_provider(provider):
+                url = vision_models.normalize_base_url(provider, url_entry.get())
+                valid, _reason = vision_models.validate_server_url(url)
+                warning = vision_models.external_save_warning(url) if valid else ""
+                unchanged = provider == saved.provider and url == saved.url
+                if warning and not unchanged and not messagebox.askyesno(
+                        "외부 서버로 이미지 전송", warning, icon="warning", default="no", parent=win):
+                    return
+                ok, msg = register.save_image_model_settings(
+                    role, provider, url_entry.get(), model_var.get(), key_entry.get())
+            else:
+                ok, msg = register.save_image_model_settings(role, provider, "", "", "",
+                                                             tesseract_cmd=url_entry.get())
+            if msg:
+                messagebox.showwarning("저장하지 않음", msg, parent=win)
+                return
+            saved.provider = provider
+            saved.url = vision_models.normalize_base_url(provider, url_entry.get()) if \
+                vision_models.is_server_provider(provider) else ""
+            saved.model = model_var.get().strip()
+            saved.api_key = key_entry.get() if provider not in ("ollama", "tesseract") else ""
+            self._log_config_saved(f"이미지 처리 모델({vision_models.ROLE_LABELS[role]}: "
+                                   f"{vision_models.provider_label(provider)}"
+                                   + (f" / {saved.model}" if saved.model else "") + ")", ok)
+
+        test_btn.config(command=lambda: run_check(False))
+        refresh_btn.config(command=lambda: run_check(True))
+        save_btn.config(command=save)
+
+    @staticmethod
+    def _image_model_status_view(provider: str, result, model: str) -> tuple[str, str, str, str]:
+        """연결 시험 결과 -> (상태 문구, 색, 안내 문구, 복사할 명령)."""
+        p = vision_models.PROVIDERS[provider]
+        if not vision_models.is_server_provider(provider):
+            ok, text = result
+            hint = "" if ok and "한국어 데이터 있음" in text else (
+                "설치: " + p.download_url + " (설치 중 'Additional language data'에서 Korean 체크). 다른 폴더에 "
+                "설치했으면 위 경로 칸에 tesseract.exe 위치를 적고 저장하세요.")
+            return f"상태: Tesseract - {text}", ui_theme.SUCCESS if ok else ui_theme.DANGER, hint, ""
+        st = result
+        text = f"상태: 프로그램 {st.running_text} · 모델 {st.model_text}" + (f" - {st.message}" if st.message else "")
+        if st.usable:
+            return text, ui_theme.SUCCESS, "", ""
+        if st.running is False:
+            return text, ui_theme.DANGER, ("프로그램이 꺼져 있거나 주소·포트가 다릅니다. " + p.start_hint
+                                           + " 설치가 안 되어 있으면 " + p.download_url), ""
+        if st.running is None:
+            return text, ui_theme.WARNING, "주소를 확인하세요.", ""
+        if st.model_state == vision_models.STATE_MISSING:
+            cmd = vision_models.model_pull_command(provider, model)
+            hint = "선택한 모델이 설치되어 있지 않습니다. " + (
+                f"명령 프롬프트에서  {cmd}  를 실행해 받으세요." if cmd else p.model_hint)
+            if st.models:
+                hint += " 설치된 모델은 [모델] 목록에서 고를 수 있습니다."
+            return text, ui_theme.WARNING, hint, cmd
+        if st.model_state == vision_models.STATE_NOT_SELECTED:
+            return text, ui_theme.WARNING, "[설치 목록 불러오기] 후 모델을 고르세요." + (
+                "" if st.models else " 설치된 모델이 없습니다. " + p.model_hint), ""
+        return text, ui_theme.WARNING, "모델 설치 여부를 확인하지 못했습니다(API 키가 필요한 설정인지 확인).", ""
+
+    def _run_in_worker(self, win, job, on_done):
+        """job()을 작업 스레드에서 돌리고, 결과(또는 예외)를 Tk 메인 스레드에서 on_done(result)으로 넘긴다."""
+        result_q: queue.Queue = queue.Queue()
+
+        def worker():
+            try:
+                result_q.put(job())
+            except BaseException as e:  # noqa: BLE001 - 결과로 넘겨 화면에 표시
+                result_q.put(e)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+        def poll():
+            try:
+                result = result_q.get_nowait()
+            except queue.Empty:
+                if win.winfo_exists():
+                    win.after(100, poll)
+                return
+            on_done(result)
+
+        win.after(100, poll)
+
+    def _copy_to_clipboard(self, button, value: str, label: str):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(value)
+        button.config(text="복사됨!")
+        self.root.after(1500, lambda: button.winfo_exists() and button.config(text=label))
+
+    # 4.3.0: 도움말 > 이미지 처리 모델 연결 방법. 링크·명령·포트는 2026-12-12 공식 문서/winget으로 확인한 것만 적고,
+    # 확인하지 못한 내용(LM Studio/Jan 화면 메뉴 이름, 모델별 한글 품질 등)은 "확인 필요"로 표시한다.
+    _MODEL_GUIDE_PROGRAMS = (
+        ("tesseract", "Tesseract (글자 읽기 기본)", [
+            ("설치 파일(UB Mannheim 빌드)", "https://github.com/UB-Mannheim/tesseract/wiki"),
+        ], "winget install --id UB-Mannheim.TesseractOCR -e", [
+            "설치 중 'Additional language data(download)'에서 Korean을 체크해야 한글을 읽습니다.",
+            "기본 위치는 C:\\Program Files\\Tesseract-OCR\\tesseract.exe 입니다. 다른 곳에 설치했으면 [설정...] > "
+            "'이미지 처리 모델' > 글자 읽기에서 Tesseract 경로를 적고 저장합니다.",
+            "서버가 없어서 켤 필요가 없습니다. [연결 시험]은 설치 여부와 한국어 데이터를 확인합니다.",
+        ]),
+        ("ollama", "Ollama (그림 설명 기본)", [
+            ("내려받기", "https://ollama.com/download"),
+            ("모델 목록", "https://ollama.com/library"),
+        ], "winget install --id Ollama.Ollama -e", [
+            "설치하면 보통 자동으로 켜집니다(작업 표시줄 알림 영역의 Ollama 아이콘). 꺼져 있으면 명령 프롬프트에서 "
+            "ollama serve 를 실행합니다.",
+            "기본 주소: http://localhost:11434",
+            "모델 받기: 명령 프롬프트에서 ollama pull moondream  (설정 화면에서 모델이 없을 때 [명령 복사]로 복사)",
+        ]),
+        ("lmstudio", "LM Studio", [
+            ("내려받기", "https://lmstudio.ai/download"),
+            ("서버(OpenAI 호환) 안내", "https://lmstudio.ai/docs/developer/openai-compat"),
+            ("명령줄 도구 lms 안내", "https://lmstudio.ai/docs/cli"),
+        ], "winget install --id ElementLabs.LMStudio -e", [
+            "LM Studio에서 비전(이미지 입력) 모델을 검색해 내려받습니다. 화면 메뉴 이름은 버전에 따라 다를 수 있습니다"
+            "(확인 필요).",
+            "서버 켜기: LM Studio의 Developer 화면에서 서버를 시작하거나, 명령 프롬프트에서 lms server start",
+            "기본 주소: http://localhost:1234/v1",
+            "모델 목록에는 서버가 볼 수 있는 모델만 나옵니다. 안 보이면 모델을 먼저 불러오거나(lms load) 서버 설정의 "
+            "JIT(필요할 때 불러오기)를 켭니다.",
+            "서버 설정에서 인증(API Token)을 켰다면 그 토큰을 API 키 칸에 넣습니다(기본은 꺼져 있음).",
+        ]),
+        ("jan", "Jan", [
+            ("내려받기", "https://jan.ai/download"),
+            ("Local API Server 안내", "https://docs.jan.ai/desktop/api-server"),
+        ], "winget install --id Jan.Jan -e", [
+            "Jan에서 모델을 내려받습니다(llama.cpp 모델). 이미지 입력이 되는 비전 모델이어야 합니다 - 모델별 지원 "
+            "여부는 확인 필요.",
+            "서버 켜기: Jan 설정 > Local API Server에서 서버를 시작하고 Server Status가 실행 중인지 봅니다.",
+            "기본 주소: http://127.0.0.1:1337/v1  (API 접두사를 바꿨다면 그에 맞게)",
+            "API Key를 설정했다면 그 값을 API 키 칸에 넣습니다(설정 안 했으면 비워 둠).",
+        ]),
+        ("llamacpp", "llama.cpp (llama-server)", [
+            ("내려받기(릴리스)", "https://github.com/ggml-org/llama.cpp/releases"),
+            ("llama-server 안내", "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md"),
+            ("비전(멀티모달) 모델 목록", "https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md"),
+        ], "winget install --id ggml.llamacpp -e", [
+            "비전 모델로 서버 켜기(처음 실행 때 모델을 내려받음): llama-server -hf ggml-org/gemma-3-4b-it-GGUF --port 8080",
+            "기본 주소(위 명령 기준): http://127.0.0.1:8080/v1  - 위 명령처럼 --port 8080으로 지정해 실행합니다. "
+            "실행 창에 나오는 주소·포트와 설정을 맞추세요.",
+            "llama-server는 켤 때 지정한 모델 하나만 씁니다. 모델 칸을 비워 두면 그 모델을 씁니다.",
+        ]),
+    )
+
+    def _build_link_row(self, parent, win, label: str, url: str) -> tk.Frame:
+        row = tk.Frame(parent, bg="white")
+        tk.Label(row, text=label + ": ", bg="white", font=(KOREAN_FONT, 9, "bold")).pack(side="left")
+        tk.Label(row, text=url, bg="white", fg=ui_theme.ACCENT, font=(MONO_FONT, 9)).pack(side="left")
+        ui_theme.make_button(row, "열기", lambda: webbrowser.open(url)).pack(side="left", padx=(8, 0))
+        copy_btn = ui_theme.make_button(row, "복사", None)
+        copy_btn.config(command=lambda: self._copy_to_clipboard(copy_btn, url, "복사"))
+        copy_btn.pack(side="left", padx=(4, 0))
+        return row
+
+    def _build_copy_command_row(self, parent, command: str) -> tk.Frame:
+        row = tk.Frame(parent, bg="white")
+        tk.Label(row, text=command, bg="#f2f4f6", font=(MONO_FONT, 9)).pack(side="left")
+        btn = ui_theme.make_button(row, "명령 복사", None)
+        btn.config(command=lambda: self._copy_to_clipboard(btn, command, "명령 복사"))
+        btn.pack(side="left", padx=(8, 0))
+        return row
+
+    def _show_model_connect_guide(self):
+        g = self._open_guide_window("이미지 처리 모델 연결 방법",
+                                    "글자 읽기(OCR)·그림 설명에 쓸 프로그램을 설치하고 연결합니다")
+        win, put, picture, window = g["win"], g["put"], g["picture"], g["window"]
+        text = g["text"]
+
+        put("'이미지 처리(추출/OCR/캡션)'를 켜고 등록하면 문서 속 그림마다 두 가지 일을 합니다.\n")
+        put("• 글자 읽기(OCR): 그림 속 글자를 글로 옮깁니다. 기본은 Tesseract입니다.\n", "bullet")
+        put("• 그림 설명(캡션): 그림이 무엇을 뜻하는지 설명합니다. 기본은 Ollama입니다.\n", "bullet")
+        put("두 가지 모두 Tesseract(글자 읽기만)·Ollama·LM Studio·Jan·llama.cpp 중에서 따로 고를 수 있습니다. 아무것도 "
+            "바꾸지 않으면 4.2.0과 똑같이 동작합니다.\n")
+        put("서버 주소는 이 PC(localhost)뿐 아니라 사내·인터넷 주소도 쓸 수 있습니다. 이 PC가 아닌 주소를 고르면 문서 속 "
+            "그림이 그 서버로 전송되므로, 저장할 때 확인창이 뜨고 설정 화면·진행 로그에 '(외부 전송)'으로 표시됩니다. "
+            "회사 밖 서버로 보내도 되는 문서인지 먼저 확인하세요.\n", "warn")
+        put("※ 그림은 설명용 그림으로, 실제 화면과 조금 다를 수 있습니다.\n", "note")
+
+        put("전체 순서\n", "h2")
+        picture("model_01_flow.png")
+        for line in (
+            "① 프로그램 설치 → ② 모델 받기 → ③ 서버 켜기 → ④ [설정...] > '이미지 처리 모델'에서 프로그램·주소·모델 "
+            "고르기 → ⑤ [연결 시험] → ⑥ [저장]\n",
+            "⑦ 파일을 등록하면 '진행 · 결과'의 진행 상태 로그 맨 앞에 쓰는 모델과 상태가 나옵니다.\n",
+        ):
+            put(line, "step")
+
+        put("설정 화면에서 고르고 시험하기\n", "h2")
+        picture("model_02_settings.png")
+        for line in (
+            "① 프로그램: 목록에서 고릅니다. 서버 주소는 프로그램별 기본값이 들어갑니다([기본값]으로 되돌림).\n",
+            "② [설치 목록 불러오기]: 그 프로그램에 설치된 모델 목록을 불러와 [모델]에서 고를 수 있게 합니다.\n",
+            "③ [연결 시험]: '프로그램 실행 중/꺼짐', '모델 설치됨/없음/확인 불가'를 보여 줍니다. 없으면 받는 방법을 "
+            "안내하고, Ollama는 받기 명령을 [명령 복사]로 복사할 수 있습니다.\n",
+            "④ [저장]: 다음 그림부터 바로 적용됩니다(다시 시작할 필요 없음). 이 PC가 아닌 주소면 전송 대상과 함께 확인창이 "
+            "뜹니다(기본 '아니요'). http 주소는 암호화되지 않으니(API 키 포함) 인터넷 주소는 https를 쓰세요.\n",
+            "연결 시험·설치 목록 불러오기는 이미지를 보내지 않고 모델 목록만 묻습니다.\n",
+        ):
+            put(line, "step")
+        put("등록할 때 진행 상태 로그\n", "h3")
+        picture("model_03_log.png")
+        put("글자 읽기에 비전 모델을 골랐는데 실패하면 Tesseract로 대신 읽고 로그에 '→ Tesseract로 대체'와 그림별 "
+            "'(Tesseract 대체)'가 나옵니다. 그림 설명 프로그램이 꺼져 있으면 그림 설명 없이 계속 등록합니다.\n", "note")
+
+        put("프로그램별 설치·연결\n", "h2")
+        for _key, title, links, winget_cmd, notes in self._MODEL_GUIDE_PROGRAMS:
+            put(title + "\n", "h3")
+            box = tk.Frame(text, bg="white")
+            for label, url in links:
+                self._build_link_row(box, win, label, url).pack(anchor="w", pady=1)
+            tk.Label(box, text="Windows 명령으로 설치(winget, 2026-12-12 확인):", bg="white",
+                     font=(KOREAN_FONT, 9)).pack(anchor="w", pady=(4, 0))
+            self._build_copy_command_row(box, winget_cmd).pack(anchor="w")
+            window(box)
+            for line in notes:
+                put("• " + line + "\n", "bullet")
+
+        put("추천 비전 모델과 받는 법\n", "h2")
+        put("크기는 Ollama 모델 페이지(2026-12-12)에 나온 내려받기 크기입니다. 한글 글자 읽기·설명 품질은 이 프로그램에서 "
+            "검증하지 않았습니다 - 쓰기 전에 몇 개 문서로 시험해 보세요(확인 필요).\n", "note")
+        for name, size, desc in (
+            ("moondream", "1.7GB", "가볍고 빠름(기본값). 영어 설명 위주"),
+            ("gemma3 (4b)", "3.4GB", "이미지 입력 지원"),
+            ("qwen2.5vl (3b / 7b)", "3.2GB / 6.0GB", "이미지 입력 지원"),
+            ("llava (7b)", "4.7GB", "이미지 입력 지원"),
+            ("llama3.2-vision (11b)", "7.8GB", "Meta Llama 비전 모델. 메모리가 넉넉한 PC용"),
+        ):
+            put(f"• {name}  -  {size}  -  {desc}\n", "bullet")
+        put("Ollama에서 받기(예):\n")
+        for cmd in ("ollama pull moondream", "ollama pull qwen2.5vl:3b", "ollama pull llama3.2-vision"):
+            window(self._build_copy_command_row(text, cmd))
+        put("llama.cpp는 위 '비전(멀티모달) 모델 목록'의 -hf 이름을 씁니다(예: ggml-org/gemma-3-4b-it-GGUF, "
+            "ggml-org/Qwen2.5-VL-3B-Instruct-GGUF). 그 목록의 Llama 계열 비전 모델은 Llama 4 Scout(매우 큼)이며, "
+            "Llama 3.2 Vision은 목록에 없습니다. LM Studio·Jan은 각 프로그램의 모델 검색에서 비전 모델을 고릅니다"
+            "(확인 필요).\n", "bullet")
+
+        put("PC 사양 안내\n", "h2")
+        for line in (
+            "• 모델 파일 크기보다 메모리(RAM, 그래픽 카드가 있으면 그 메모리)가 넉넉해야 합니다. 대략 모델 크기 + 몇 GB를 "
+            "여유로 잡으세요(어림값, PC마다 다름).\n",
+            "• 그래픽 카드(GPU)가 없으면 CPU로 처리해 그림 한 장에 수십 초 이상 걸릴 수 있습니다. 그림이 많은 문서는 "
+            "가벼운 모델(moondream, 3b/4b급)부터 시험하세요.\n",
+            "• 디스크: 모델 크기만큼 여유 공간이 필요합니다.\n",
+        ):
+            put(line, "bullet")
+
+        put("자주 나는 문제\n", "h2")
+        for title, body in (
+            ("'프로그램 꺼짐'", "프로그램(서버)을 켜고, 설정의 주소·포트가 프로그램에 표시된 것과 같은지 보세요. llama-server는 "
+             "실행 창의 주소를, LM Studio·Jan은 서버 화면의 주소를 확인합니다."),
+            ("'모델 없음'", "모델을 받거나(Ollama: ollama pull <모델>) [설치 목록 불러오기]로 설치된 모델을 고르세요. "
+             "LM Studio는 모델을 불러오거나 JIT를 켜야 목록에 보일 수 있습니다."),
+            ("'모델 확인 불가' / 인증 필요(401·403)", "서버에 API 키(토큰)를 켰다면 API 키 칸에 넣으세요."),
+            ("다른 PC(사내·인터넷) 서버에 연결이 안 됨", "이 프로그램은 보안을 위해 Windows·환경 변수의 프록시 설정을 쓰지 "
+             "않고 서버에 직접 연결합니다. 프록시를 거쳐야만 인터넷에 나가는 회사망에서는 인터넷 주소의 모델 서버에 연결되지 "
+             "않을 수 있습니다 - 사내 서버나 이 PC의 프로그램을 쓰거나 담당자에게 문의하세요. 서버 쪽 방화벽·접속 허용 주소"
+             "(예: Ollama는 기본으로 이 PC에서만 접속을 받음)도 확인하세요."),
+            ("'(외부 전송)' 표시", "그림이 이 PC 밖 서버로 전송된다는 뜻입니다. 원하지 않으면 설정에서 이 PC 주소"
+             "(localhost)로 바꾸세요. "
+             "회사 밖 서버로 보내도 되는 문서인지는 담당자에게 확인하세요."),
+            ("그림 설명·글자가 비어 있음", "비전(이미지 입력) 모델이 아니거나 llama-server를 비전 모델 없이 켠 경우입니다. "
+             "비전 모델로 다시 켜세요."),
+            ("너무 느림", "가벼운 모델로 바꾸거나, '이미지 처리'를 끄고 등록하세요. [업로드 중지]는 그림 사이에서 멈춥니다"
+             "(그림 하나를 처리하는 중이면 그 그림이 끝난 뒤 멈춤)."),
+        ):
+            put("• " + title + "\n", "h3")
+            put(body + "\n", "bullet")
+        btn_box = tk.Frame(text, bg="white")
+        ui_theme.make_button(btn_box, "설정 열기 (이미지 처리 모델)", self._open_image_model_settings,
+                             kind="primary").pack(side="left")
+        window(btn_box)
+        g["finish"]()
+
+    def _open_image_model_settings(self):
+        self.open_settings_dialog(initial_tab=3)
+
+    # ------------------------------------------------------------------
+    # 4.3.0: 설정 창·메인 화면 "연결 확인" (확인 중… / ✓ 연결 정상 / ✗ 연결 실패: 원인 / 미설정)
+    # 통신은 작업 스레드(타임아웃 6초), 결과는 Tk 메인 스레드에서만 반영하고, 창이 닫혔으면 버린다. 같은 값으로
+    # 다시 시도하지 않고(계정 잠금 방지 - 값의 해시만 기억), 비밀번호 칸은 칸을 벗어날 때만 시도한다. 저장 동작은
+    # 그대로(확인이 실패해도 저장됨). 화면·로그에 키·비밀번호 원문을 쓰지 않는다.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _values_signature(values) -> str:
+        import hashlib
+        return hashlib.sha256("\x1f".join(str(v) for v in values).encode("utf-8")).hexdigest()
+
+    def _make_check_labels(self, parent, padx=(10, 10)):
+        label = tk.Label(parent, text="", anchor="w", justify="left", font=(KOREAN_FONT, 9, "bold"), wraplength=560)
+        label.pack(fill="x", padx=padx, pady=(0, 0))
+        note = tk.Label(parent, text="", anchor="w", justify="left", font=(KOREAN_FONT, 8), fg="#b26a00",
+                        wraplength=560)
+        note.pack(fill="x", padx=padx, pady=(0, 2))
+        return label, note
+
+    @staticmethod
+    def _show_check_result(label, note, result, prefix=""):
+        if not label.winfo_exists():
+            return
+        if isinstance(result, BaseException):
+            result = connection_checks.CheckResult(connection_checks.FAIL, f"확인 중 오류({type(result).__name__})")
+        label.config(text=prefix + result.display(), fg=connection_checks.COLORS.get(result.state, "#888888"))
+        if note is not None and note.winfo_exists():
+            note.config(text=result.note)
+
+    def _start_check(self, win, label, note, job, sig_key=None, values=None, force=False, prefix="",
+                     on_done=None):
+        """job()을 작업 스레드에서 실행해 label에 결과 표시. sig_key/values: 같은 값이면(force가 아니면) 다시 시도하지 않고
+        지난 결과를 그대로 보여 준다."""
+        store = self.__dict__.setdefault("_check_memory", {})
+        sig = self._values_signature(values) if values is not None else None
+        waiters = self.__dict__.setdefault("_check_waiters", {})
+        if sig_key is not None and not force:
+            last = store.get(sig_key)
+            if last is not None and last[0] == sig:
+                if last[1] is not None:
+                    self._show_check_result(label, note, last[1], prefix)
+                    if on_done is not None:
+                        on_done(last[1])
+                else:  # 같은 값으로 확인 중 - 새로 시도하지 않고 끝나면 이 표시에도 결과를 넣는다
+                    label.config(text=prefix + connection_checks.CHECKING_TEXT, fg="#888888")
+                    waiters.setdefault((sig_key, sig), []).append((label, note, prefix, on_done))
+                return False
+        if sig_key is not None:
+            store[sig_key] = (sig, None)
+        label.config(text=prefix + connection_checks.CHECKING_TEXT, fg="#888888")
+        if note is not None:
+            note.config(text="")
+
+        def done(result):
+            if sig_key is not None and store.get(sig_key, (None,))[0] == sig and \
+                    not isinstance(result, BaseException):
+                store[sig_key] = (sig, result)
+            for w_label, w_note, w_prefix, w_done in [(label, note, prefix, on_done)] + \
+                    waiters.pop((sig_key, sig), []):
+                self._show_check_result(w_label, w_note, result, w_prefix)
+                if w_done is not None:
+                    try:
+                        w_done(result)
+                    except tk.TclError:
+                        pass
+        self._run_in_worker(win, job, done)
+        return True
+
+    def _bind_auto_check(self, win, idle_entries, focus_entries, trigger):
+        """입력을 마치고 칸을 벗어나거나(focus_entries 전부), 약 1초 멈췄을 때(idle_entries만 - 비밀번호 칸 제외) trigger()."""
+        pending = {"id": None}
+
+        def schedule(_e=None):
+            if pending["id"] is not None:
+                try:
+                    win.after_cancel(pending["id"])
+                except tk.TclError:
+                    pass
+            pending["id"] = win.after(1000, fire)
+
+        def fire(_e=None):
+            pending["id"] = None
+            if win.winfo_exists():
+                trigger()
+
+        for entry in idle_entries:
+            entry.bind("<KeyRelease>", schedule, add="+")
+        for entry in focus_entries:
+            entry.bind("<FocusOut>", fire, add="+")
+
+    @staticmethod
+    def _qdrant_result(r: dict) -> "connection_checks.CheckResult":
+        cc = connection_checks
+        if r.get("ok"):
+            return cc.CheckResult(cc.OK, "")
+        state, short = r.get("state"), r.get("short") or ""
+        if state == "not_set":
+            return cc.CheckResult(cc.NOT_SET, "키 없음 - 설정 안 함" if short == "미설정" else "미설정")
+        if state == "auth":
+            return cc.CheckResult(cc.FAIL, "인증 실패(키 오류 - 재발급이 필요할 수 있음)")
+        if state == "addr":
+            return cc.CheckResult(cc.FAIL, "주소 오류(HTTP 404 - 주소를 확인하세요)")
+        return cc.CheckResult(cc.FAIL, "서버 연결 실패(서버 응답 없음·서버 오류 - 사내망/VPN 확인 후 잠시 뒤 다시)")
+
+    def _check_qdrant_entries(self, win, rows, force=False):
+        for key, entry, label, note in rows:
+            if not entry.winfo_exists():
+                continue
+            url = _entry_real_value(entry)
+            self._start_check(win, label, note, lambda u=url: self._qdrant_result(register.check_key_status(u)),
+                              sig_key=f"qdrant:{key}", values=[url], force=force)
+
+    def _wiki_cfg_from_entries(self, site_entry, path_entry, user_entry, pw_entry) -> dict:
+        host, path, _moved, err = wiki_upload.resolve_site_and_path(site_entry.get(), path_entry.get())
+        return {"wiki_site_url": host if not err else "", "wiki_path": path,
+                "wiki_username": user_entry.get().strip(), "wiki_password": pw_entry.get()}
+
+    def _wiki_check_job(self, cfg):
+        return lambda: wiki_upload.check_wiki_login(cfg)
+
+    def _wiki_signature_values(self, cfg):
+        return [cfg.get("wiki_site_url"), cfg.get("wiki_path"), cfg.get("wiki_username"), cfg.get("wiki_password")]
+
+    def _check_wiki_main_status(self, force=False):
+        """메인 화면 위키 카드 2개(위키 문서 등록 / URL 목록으로 위키 등록)의 연결 상태 - 같은 결과를 공유."""
+        labels = [lbl for lbl in getattr(self, "wiki_status_labels", []) if lbl.winfo_exists()]
+        if not labels:
+            return
+        cfg = wiki_upload.get_wiki_config()
+        if wiki_upload.wiki_credentials_missing(cfg):
+            for lbl in labels:
+                lbl.config(text="위키: 미설정 ([설정...] > 위키(문서등록)에서 계정 입력)", fg="#888888")
+            return
+        first, rest = labels[0], labels[1:]
+
+        def mirror(result):
+            for lbl in rest:
+                self._show_check_result(lbl, None, result, prefix="위키: ")
+        for lbl in rest:
+            lbl.config(text="위키: " + connection_checks.CHECKING_TEXT, fg="#888888")
+        self._start_check(self.root, first, None, self._wiki_check_job(cfg), sig_key="wiki",
+                          values=self._wiki_signature_values(cfg), force=force, prefix="위키: ", on_done=mirror)
+
+    # --- 4.3.0: 위키 계정 한 곳 입력(Claude 데스크톱 mediawiki 블록과 공유) ---
+    @staticmethod
+    def _claude_wiki_account() -> dict:
+        try:
+            return mcp_config_helper.mediawiki_account()
+        except Exception:
+            return {"url": "", "username": "", "password": ""}
+
+    @staticmethod
+    def _mediawiki_values_from_wiki() -> dict | None:
+        cfg = wiki_upload.get_wiki_config()
+        if wiki_upload.wiki_credentials_missing(cfg):
+            return None
+        return {"MEDIAWIKI_URL": wiki_upload.wiki_api_url(cfg), "MEDIAWIKI_USERNAME": cfg["wiki_username"],
+                "MEDIAWIKI_PASSWORD": cfg["wiki_password"]}
+
+    def _mediawiki_shared_text(self) -> str:
+        values = self._mediawiki_values_from_wiki()
+        base = "위키(문서등록) 탭의 계정을 함께 씁니다(여기서는 입력하지 않음)."
+        if values is None:
+            return base + "\n현재: 미설정 - [위키(문서등록)] 탭에서 주소·계정을 저장하세요."
+        return base + f"\n주소: {values['MEDIAWIKI_URL']}\n계정: {values['MEDIAWIKI_USERNAME']}"
+
+    def _decide_claude_wiki_sync(self, win, host, path, username, password) -> str:
+        """저장 전에 Claude 설정 반영 방법을 정한다: "write"(이 계정으로 Claude도 갱신) / "use_claude"(Claude 쪽 계정을 씀) /
+        "keep"(Claude 설정은 그대로). 양쪽에 서로 다른 계정이 이미 있으면 묻는다(기본: 변경 안 함)."""
+        claude = self._claude_wiki_account()
+        if not (claude["username"] and claude["password"]):
+            return "write"
+        api = wiki_upload.wiki_api_url({"wiki_site_url": host, "wiki_path": path})
+        if (claude["username"], claude["password"], claude["url"]) == (username, password, api):
+            return "write"  # 이미 같음(다시 써도 결과 같음)
+        prev = wiki_upload.get_wiki_config()
+        prev_set = not wiki_upload.wiki_credentials_missing(prev)
+        was_in_sync = prev_set and (prev["wiki_username"], prev["wiki_password"]) == (claude["username"],
+                                                                                     claude["password"])
+        if not prev_set or was_in_sync:
+            return "write"  # 한쪽만 있었거나, 원래 같던 계정을 이 탭에서 바꾼 경우
+        answer = messagebox.askyesnocancel(
+            "위키 계정이 서로 다름",
+            "이 프로그램의 위키 계정과 Claude 데스크톱 설정(MediaWiki)의 계정이 서로 다릅니다.\n\n"
+            f"이 화면: {username}\nClaude 설정: {claude['username']}\n\n"
+            "예: 이 화면의 계정으로 Claude 설정도 바꿉니다.\n"
+            "아니요: Claude 설정의 계정을 이 프로그램에도 씁니다.\n"
+            "취소: Claude 설정은 바꾸지 않습니다(이 프로그램만 저장).",
+            icon="warning", default="cancel", parent=win)
+        return {True: "write", False: "use_claude"}.get(answer, "keep")
+
+    def _sync_claude_wiki(self, decision, host, path, username, password, label):
+        if decision != "write":
+            text = "Claude 데스크톱 설정: 바꾸지 않음" if decision == "keep" else \
+                "Claude 데스크톱 설정의 계정을 이 프로그램에도 저장했습니다(Claude 설정은 그대로)."
+            label.config(text=text, fg=ui_theme.SUBTEXT)
+            return
+        api = wiki_upload.wiki_api_url({"wiki_site_url": host, "wiki_path": path})
+        try:
+            paths = mcp_config_helper.save_mediawiki_account(api, username, password)
+        except Exception as e:  # noqa: BLE001 - 위키 설정 저장은 이미 끝남, Claude 쪽 결과만 따로 표시
+            reason = "설정 파일을 읽지 못함(파일이 깨졌을 수 있음 - 건드리지 않음)" if "읽기 실패" in str(e) \
+                else type(e).__name__
+            label.config(text=f"Claude 데스크톱 설정: ✗ 반영 실패({reason})", fg=ui_theme.DANGER)
+            self.log(f"[경고] Claude 데스크톱 설정(MediaWiki 계정) 반영 실패: {register.mask_secrets(str(e))[:200]}")
+            return
+        if paths is None:
+            label.config(text="Claude 데스크톱 설정: 반영 안 함(이 PC에 MediaWiki MCP 실행 파일·설정이 없음)",
+                         fg=ui_theme.SUBTEXT)
+            return
+        failed = getattr(paths, "failed", [])
+        if failed:
+            label.config(text=f"Claude 데스크톱 설정: 일부만 반영됨({len(paths)}곳 반영, {len(failed)}곳 실패 - 진행 로그 참고). "
+                              "Claude 데스크톱 앱을 재시작해야 적용됩니다", fg=ui_theme.WARNING)
+            for fpath, freason in failed:
+                self.log(f"[경고] Claude 데스크톱 설정 반영 실패: {fpath} - {freason}")
+        else:
+            label.config(text="Claude 데스크톱 설정: ✓ 반영됨 - Claude 데스크톱 앱을 재시작해야 적용됩니다",
+                         fg=ui_theme.SUCCESS)
+        self.log(f"[안내] 위키 계정을 Claude 데스크톱 설정(MediaWiki)에도 반영했습니다({len(paths)}개 경로). "
+                 "Claude 데스크톱 앱을 재시작해야 적용됩니다.")
+        widgets = getattr(self, "mcp_cfg_widgets", {}).get("mediawiki")
+        if widgets and widgets.get("shared_info") is not None and widgets["shared_info"].winfo_exists():
+            widgets["shared_info"].config(text=self._mediawiki_shared_text())
+
+    def _mcp_check_job(self, server_key: str, values: dict, exe_path: str):
+        cc = connection_checks
+        if server_key == "PMS_redmine":
+            return lambda: cc.check_redmine(values.get("REDMINE_BASE_URL", ""), values.get("REDMINE_API_KEY", ""))
+        if server_key == "groupware":
+            def job():
+                r = cc.check_executable(exe_path)
+                if not r.ok:
+                    return r
+                return cc.CheckResult(cc.INFO, "실행 파일 확인됨 · 키 확인 불가(그룹웨어 키를 안전하게 확인할 방법이 "
+                                               "없어 Claude 앱에서 실제로 써 봐야 알 수 있습니다)")
+            return job
+        if server_key == "mediawiki":
+            def job():
+                r = cc.check_executable(exe_path)
+                if not r.ok:
+                    return r
+                login = cc.check_mediawiki(values.get("MEDIAWIKI_URL", ""), values.get("MEDIAWIKI_USERNAME", ""),
+                                           values.get("MEDIAWIKI_PASSWORD", ""))
+                if login.state == cc.OK:
+                    login.text = "실행 파일 확인됨 · 로그인 확인됨"
+                elif login.state == cc.NOT_SET:
+                    login.text = "실행 파일 확인됨 · " + login.text
+                return login
+            return job
+        return lambda: cc.CheckResult(cc.NOT_SET, "")
+
+    def _check_mcp_section(self, server_key: str, force=False):
+        widgets = self.mcp_cfg_widgets.get(server_key)
+        if not widgets or not widgets["check_label"].winfo_exists():
+            return
+        template = mcp_config_helper.SERVER_TEMPLATES[server_key]
+        if server_key == "mediawiki":
+            values = self._mediawiki_values_from_wiki() or {k: "" for k, *_ in template["fields"]}
+            if "shared_info" in widgets:
+                widgets["shared_info"].config(text=self._mediawiki_shared_text())
+        else:
+            values = {k: widgets["fields"][k].get().strip() for k, *_ in template["fields"]}
+        exe_path = widgets["exe_entry"].get().strip() if "exe_entry" in widgets else ""
+        required = [values[k] for k, *_ in template["fields"]] + ([exe_path] if "exe_entry" in widgets else [])
+        if not force and not all(required):
+            widgets["check_label"].config(text="필요한 칸을 모두 입력하면 연결을 확인합니다", fg="#888888")
+            widgets["check_note"].config(text="")
+            return
+        sig_values = [server_key, exe_path] + [values[k] for k in sorted(values)]
+        self._start_check(self.settings_window, widgets["check_label"], widgets["check_note"],
+                          self._mcp_check_job(server_key, values, exe_path), sig_key=f"mcp:{server_key}",
+                          values=sig_values, force=force, prefix="연결: ")
 
     @staticmethod
     def _mcp_status_text(is_saved: bool, has_value: bool, kind: str) -> tuple[str, str]:
@@ -2221,14 +3132,14 @@ class App:
 
         if template["kind"] == "exe":
             exe_row = tk.Frame(box)
-            exe_row.pack(fill="x", padx=5, pady=(5, 0))
-            tk.Label(exe_row, text="실행 파일:", width=14, anchor="w").pack(side="left")
+            exe_row.pack(fill="x", padx=5, pady=(0, 0))
+            tk.Label(box, text="실행 파일:", anchor="w").pack(fill="x", padx=5, pady=(5, 0), before=exe_row)
             exe_entry = tk.Entry(exe_row)
             existing_exe = existing.get("command") or ""
             default_exe = existing_exe or mcp_config_helper.find_server_exe(template["exe_candidates"])
             if default_exe:
                 exe_entry.insert(0, default_exe)
-            exe_entry.pack(side="left", fill="x", expand=True, padx=(5, 5))
+            exe_entry.pack(side="left", fill="x", expand=True, padx=(0, 5))
             tk.Button(
                 exe_row, text="찾아보기...",
                 command=lambda e=exe_entry: self._browse_mcp_exe(e),
@@ -2236,7 +3147,7 @@ class App:
             # 라벨+입력칸+버튼만으로도 한 줄이 창 너비를 넘기기 쉬워, 상태 문구는 같은 줄이
             # 아니라 그 아래 별도 줄에 둔다(같은 줄에 넣었더니 창 오른쪽으로 잘려 보이던 문제).
             exe_status = tk.Label(box, anchor="w", font=(KOREAN_FONT, 8))
-            exe_status.pack(fill="x", padx=(19 + 5, 5), pady=(0, 4))
+            exe_status.pack(fill="x", padx=5, pady=(0, 4))
             text, color = self._mcp_status_text(bool(existing_exe), bool(default_exe), "exe")
             exe_status.config(text=text, fg=color)
             widgets["exe_entry"] = exe_entry
@@ -2272,16 +3183,23 @@ class App:
                 fill="x", padx=5, pady=(5, 2)
             )
 
-        for env_key, disp_label, is_secret, default_value in template["fields"]:
+        if server_key == "mediawiki":
+            # 4.3.0: 위키 계정은 "위키(문서등록)" 탭 한 곳에서만 입력 - 여기서는 읽기 전용으로 보여 준다(비밀번호 제외)
+            info = tk.Label(box, text=self._mediawiki_shared_text(), anchor="w", justify="left", wraplength=560,
+                            fg=ui_theme.SUBTEXT)
+            info.pack(fill="x", padx=5, pady=(4, 2))
+            widgets["shared_info"] = info
+        for env_key, disp_label, is_secret, default_value in ([] if server_key == "mediawiki" else template["fields"]):
+            # 4.3.0: 라벨을 입력칸 위 줄에 둬서 긴 라벨("Redmine 서버 주소", "계정 (예: User@BotName)")이 잘리지 않게
+            tk.Label(box, text=f"{disp_label}:", anchor="w").pack(fill="x", padx=5, pady=(2, 0))
             row = tk.Frame(box)
-            row.pack(fill="x", padx=5, pady=(2, 0))
-            tk.Label(row, text=f"{disp_label}:", width=14, anchor="w").pack(side="left")
+            row.pack(fill="x", padx=5, pady=(0, 0))
             entry = tk.Entry(row, show="*" if is_secret else "")
             existing_value = existing_env.get(env_key) or ""
             # 이미 설정된 값이 있으면 그걸 우선하고, 없으면 사내 공통 기본 주소로 미리 채운다
             # (API 키처럼 사람마다 다른 값은 default_value가 빈 문자열이라 그냥 비워둠).
             entry.insert(0, existing_value or default_value)
-            entry.pack(side="left", fill="x", expand=True, padx=(5, 5))
+            entry.pack(side="left", fill="x", expand=True, padx=(0, 5))
             if is_secret:
                 show_var = tk.BooleanVar(value=False)
                 tk.Checkbutton(
@@ -2293,16 +3211,29 @@ class App:
             # 상태 문구도 exe와 동일하게 입력칸 줄이 아니라 그 아래 별도 줄에 둬서 창 너비를
             # 넘기지 않게 한다.
             status_label = tk.Label(box, anchor="w", font=(KOREAN_FONT, 8))
-            status_label.pack(fill="x", padx=(19 + 5, 5), pady=(0, 2))
+            status_label.pack(fill="x", padx=5, pady=(0, 2))
             text, color = self._mcp_status_text(bool(existing_value), bool(existing_value or default_value), "field")
             status_label.config(text=text, fg=color)
             widgets["field_status"][env_key] = status_label
 
-        tk.Button(
-            box, text="저장", command=lambda k=server_key: self._save_mcp_server(k),
-        ).pack(anchor="e", padx=5, pady=(2, 5))
+        # 4.3.0: 연결 확인 결과("저장됨" 표시와 별개)
+        check_label, check_note = self._make_check_labels(box, padx=(5, 5))
+        widgets["check_label"], widgets["check_note"] = check_label, check_note
+        btns = tk.Frame(box)
+        btns.pack(anchor="e", padx=5, pady=(2, 5))
+        tk.Button(btns, text="연결 확인", command=lambda k=server_key: self._check_mcp_section(k, force=True)).pack(
+            side="left")
+        tk.Button(btns, text="저장", command=lambda k=server_key: self._save_mcp_server(k)).pack(
+            side="left", padx=(6, 0))
 
         self.mcp_cfg_widgets[server_key] = widgets
+        entries = list(widgets["fields"].items())
+        idle = [e for k, e in entries if not any(f[0] == k and f[2] for f in template["fields"])]
+        focus = [e for _k, e in entries] + ([widgets["exe_entry"]] if "exe_entry" in widgets else [])
+        if "exe_entry" in widgets:
+            idle.append(widgets["exe_entry"])
+        self._bind_auto_check(self.settings_window, idle, focus, lambda k=server_key: self._check_mcp_section(k))
+        self._check_mcp_section(server_key)  # 창을 열 때 저장된 값도 한 번 확인
 
     def _browse_mcp_exe(self, entry: tk.Entry):
         # macOS 실행 파일은 보통 확장자가 없어 "*.exe" 필터가 의미 없으므로, Windows에서만
@@ -2321,7 +3252,14 @@ class App:
         widgets = self.mcp_cfg_widgets[server_key]
 
         field_values = {}
-        for env_key, disp_label, _, _ in template["fields"]:
+        if server_key == "mediawiki":  # 4.3.0: 위키(문서등록) 탭의 계정을 함께 씀
+            values = self._mediawiki_values_from_wiki()
+            if values is None:
+                messagebox.showwarning("위키 계정 필요", "먼저 [위키(문서등록)] 탭에서 위키 주소·계정·비밀번호를 저장하세요.",
+                                       parent=self.root)
+                return
+            field_values = values
+        for env_key, disp_label, _, _ in ([] if server_key == "mediawiki" else template["fields"]):
             value = widgets["fields"][env_key].get().strip()
             if not value:
                 messagebox.showwarning("입력 필요", f"{disp_label} 값을 입력하세요.", parent=self.root)
@@ -2343,7 +3281,8 @@ class App:
                     return
 
         try:
-            saved_paths = mcp_config_helper.save_server_config(server_key, field_values, exe_path=exe_path)
+            saved_paths = mcp_config_helper.save_server_config(server_key, field_values, exe_path=exe_path,
+                                                               merge_existing=(server_key == "mediawiki"))
         except Exception as e:
             self.log(f"[오류] {template['label']} MCP 설정 저장 실패: {e}")
             return
@@ -2354,11 +3293,14 @@ class App:
         if "exe_status" in widgets:
             widgets["exe_status"].config(text="✓ 저장됨", fg="#2e7d32")
 
+        for fpath, freason in getattr(saved_paths, "failed", []):  # 4.3.0: 경로별 결과
+            self.log(f"[경고] {template['label']} MCP 설정을 이 경로에는 저장하지 못했습니다: {fpath} - {freason}")
         paths_text = ", ".join(str(p) for p in saved_paths)
         self.log(
             f"[안내] {template['label']} MCP 설정을 저장했습니다 ({len(saved_paths)}개 경로: {paths_text}). "
             "Claude 데스크톱 앱을 재시작해야 적용됩니다."
         )
+        self._check_mcp_section(server_key)  # 4.3.0: 저장 직후 연결 확인(같은 값이면 지난 결과만 표시)
 
     def _check_mcp_server_update(self, server_key: str):
         widgets = self.mcp_cfg_widgets[server_key]
@@ -2721,10 +3663,89 @@ class App:
         self._transfer_refresh()
         return True
 
+    # ------------------------------------------------------------------
+    # 4.3.0: 창 크기·위치·경계 - 기본 높이 맞춤, 손잡이, 저장/복원
+    # ------------------------------------------------------------------
+    def _fit_default_window(self):
+        """창이 뜬 뒤 실제 제목줄·메뉴줄·테두리 높이를 재서, 창 바깥(제목줄~아래 테두리)이 작업 영역에 딱 맞게 한다."""
+        root = self.root
+        try:
+            root.update_idletasks()
+            deco_top = root.winfo_rooty() - root.winfo_y()
+            border = root.winfo_rootx() - root.winfo_x()
+            if not (0 <= deco_top <= ui_theme.px(200) and 0 <= border <= ui_theme.px(40)):
+                return  # 아직 창이 안 떴거나 값이 이상하면 처음 어림값 그대로
+            w = root.winfo_width()
+            _w, h, x, y = window_layout.default_geometry(self._work_area, w, deco_top, border)
+            root.geometry(f"{w}x{h}+{x}+{y}")
+            self._normal_geometry = (w, h, x, y)
+        except tk.TclError:
+            pass
+
+    def _remember_normal_geometry(self, event=None):
+        if event is not None and event.widget is not self.root:
+            return
+        try:
+            if self.root.state() == "normal":
+                self._normal_geometry = (self.root.winfo_width(), self.root.winfo_height(),
+                                         self.root.winfo_x(), self.root.winfo_y())
+        except tk.TclError:
+            pass
+
+    def _build_sash_grip(self, parent, paned) -> tk.Frame:
+        """위/아래 경계 손잡이(점 3개, 커서 ↕). 끌면 경계(sash)가 따라 움직인다."""
+        px = ui_theme.px
+        grip = tk.Frame(parent, bg="#dfe5f0", height=px(14), cursor="sb_v_double_arrow")
+        grip.pack_propagate(False)
+        dots = tk.Canvas(grip, width=px(44), height=px(10), bg="#dfe5f0", highlightthickness=0,
+                         cursor="sb_v_double_arrow")
+        dots.place(relx=0.5, rely=0.5, anchor="center")
+        for i in range(3):
+            cx = px(8) + i * px(14)
+            dots.create_oval(cx - px(3), px(2), cx + px(3), px(8), fill="#7a86a8", outline="")
+        _add_tooltip(grip, "끌어서 위(입력)와 아래(진행·결과) 영역의 크기를 바꿉니다")
+        drag = {"offset": 0}
+
+        def press(event):
+            try:
+                drag["offset"] = event.y_root - grip.winfo_rooty() + px(8)  # 손잡이 안 누른 위치 유지(경계 두께 포함)
+            except tk.TclError:
+                drag["offset"] = 0
+
+        def move(event):
+            try:
+                y = event.y_root - paned.winfo_rooty() - drag["offset"]
+                total = paned.winfo_height()
+                paned.sash_place(0, 0, min(max(y, px(110)), max(total - px(150), px(110))))
+            except tk.TclError:
+                pass
+
+        for w in (grip, dots):
+            w.bind("<ButtonPress-1>", press)
+            w.bind("<B1-Motion>", move)
+        return grip
+
+    def _save_window_state(self):
+        try:
+            state = window_layout.capture_state(self.root, getattr(self, "paned", None))
+            if state.get("zoomed") and getattr(self, "_normal_geometry", None):
+                state["w"], state["h"], state["x"], state["y"] = self._normal_geometry
+            if window_layout.parse_state(state) is None:
+                return False
+            return register.save_window_state(state)
+        except Exception:
+            app_logger.exception("창 상태 저장 실패")
+            return False
+
+    def _destroy_root(self):
+        """창을 닫기 전에 크기·위치·경계를 저장한다(실패해도 닫기는 진행)."""
+        self._save_window_state()
+        self.root.destroy()
+
     def _on_close_request(self):
         """창 닫기(X). 업로드 중이면 [업로드 중지]와 같은 확인을 거쳐 중지한 뒤, 멈추면 닫는다."""
         if not self._registration_running:
-            self.root.destroy()
+            self._destroy_root()
             return
         if self._close_after_stop:
             if messagebox.askyesno(
@@ -2732,7 +3753,7 @@ class App:
                 "아직 보낸 요청의 응답을 기다리는 중입니다.\n지금 닫으면 마지막 묶음이 저장됐는지 확인할 수 "
                 "없습니다. 그래도 닫을까요?", icon="warning", default="no", parent=self.root,
             ):
-                self.root.destroy()
+                self._destroy_root()
             return
         if not messagebox.askyesno(
             "업로드 중지 후 닫기", "업로드 중입니다. 중지하고 창을 닫을까요?\n\n" + self._STOP_CONFIRM_TEXT.split("\n\n", 1)[1],
@@ -2740,7 +3761,7 @@ class App:
         ):
             return
         if not self._registration_running:
-            self.root.destroy()
+            self._destroy_root()
             return
         self._request_upload_stop(self._registration_stop_event)
         self._close_after_stop = True
@@ -2751,7 +3772,7 @@ class App:
         if self._registration_running:
             self.root.after(200, self._close_when_stopped)
         else:
-            self.root.after(300, self.root.destroy)  # 작업 스레드의 마지막 화면 갱신 예약이 끝나도록 잠깐 둠
+            self.root.after(300, self._destroy_root)  # 작업 스레드의 마지막 화면 갱신 예약이 끝나도록 잠깐 둠
 
     @staticmethod
     def _format_elapsed(seconds: float) -> str:

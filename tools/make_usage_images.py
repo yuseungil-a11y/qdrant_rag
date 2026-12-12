@@ -22,7 +22,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 OUT = REPO / "help_images"
 SOURCES = ["gui.py", "register.py", "wiki_upload.py", "self_update.py", "mcp_config_helper.py", "connect_help.py",
-           "transfer_status.py", "ui_theme.py"]
+           "transfer_status.py", "ui_theme.py", "vision_models.py", "window_layout.py", "connection_checks.py"]
 BADGE = "#d64338"
 
 

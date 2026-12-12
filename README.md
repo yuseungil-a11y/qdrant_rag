@@ -16,6 +16,9 @@
 | `connect_help.py` | 4.2.0 - "VS Code의 Claude에 RAG 저장소 연결하기" 안내용 주소/명령 만들기(설정값에서만, 특수문자 인코딩·셸 삽입 방지, 화면용 키 가림), 그림·로고 자원 경로(PyInstaller 포함) |
 | `transfer_status.py` | 4.2.0 - 송수신 시각화용 진행 상태 추적(실제 진행 값만 사용, 파일별 상태·완료 요약·실패 원인·업로드 중지 결과) |
 | `ui_theme.py` | 4.2.0 - 밝은 카드형 화면 공통 모양(회사 색상, 그라데이션 머리말, 둥근 카드, 단추, 흐름 그림 `TransferView`, 화면 배율 환산) |
+| `connection_checks.py` | 4.3.0 - 설정 창·메인 위키 카드의 연결 확인(Redmine `/users/current.json`, MediaWiki 로그인, 실행 파일 확인 - 읽기 전용, 같은 호스트 리디렉션만, 6초 제한) |
+| `window_layout.py` | 4.3.0 - 메인 창 기본 크기(작업 영역 높이 최대), 저장된 창 크기·위치·경계 검사(화면 밖·잘못된 값이면 기본값) |
+| `vision_models.py` | 4.3.0 - 이미지 처리 모델 연결(Tesseract/Ollama/LM Studio/Jan/llama.cpp): 주소 형식 검사·외부 전송 표시/확인 문구, 모델 목록·연결 상태 확인, 이미지 → 글 요청(리디렉션·프록시 미사용, 크기·시간 제한) |
 | `assets/` | 회사 CI 로고(원본 SVG 사본 + 흰색·남보라 PNG 2x/3x). 실행 중에는 PNG만 사용 |
 | `help_images/` | 도움말 안내 창 그림(PNG) - 아래 두 스크립트로 다시 만들 수 있음 |
 | `tools/make_help_images.py` | VS Code 연결 안내용 설명 그림 생성(Pillow, 키는 가짜/가림) |
@@ -83,6 +86,36 @@ Qdrant에 저장되는 이미지 항목의 metadata:
 
 Tesseract나 Ollama가 설치/실행되어 있지 않으면 해당 기능만 조용히 빠지고 나머지는 정상 동작.
 
+### 이미지 처리 모델 선택 (4.3.0, `vision_models.py`)
+
+글자 읽기(OCR)와 그림 설명(캡션)에 쓸 프로그램을 각각 고른다. GUI [설정...] > "이미지 처리 모델" 탭(프로그램·서버
+주소·모델·API 키(선택), [설치 목록 불러오기]·[연결 시험]·[저장], 매뉴얼 열기), 안내는 [도움말] > "이미지 처리 모델 연결 방법".
+
+| 프로그램 | 글자 읽기 | 그림 설명 | 기본 주소 | API (2026-12-12 공식 문서 확인) |
+|---|---|---|---|---|
+| Tesseract | O (기본) | X | (실행 파일) | pytesseract `kor+eng` |
+| Ollama | O | O (기본) | `http://localhost:11434` | `GET /api/tags`, `POST /api/generate` (`images`) |
+| LM Studio | O | O | `http://localhost:1234/v1` | OpenAI 호환 `GET /models`, `POST /chat/completions` (`image_url` data URI) |
+| Jan | O | O | `http://127.0.0.1:1337/v1` | 위와 같음 (API Key 설정 시 `Authorization: Bearer`) |
+| llama.cpp `llama-server` | O | O | `http://127.0.0.1:8080/v1` | 위와 같음. 안내 명령에 `--port 8080`을 지정해 실행. 모델 칸을 비우면 켤 때 불러온 모델 사용 |
+
+- 기본값은 4.2.0과 같다(글자 읽기 Tesseract, 그림 설명 Ollama + `ollama_url`/`vision_model`). 새 키가 없는 예전
+  `config.json`도 그대로 같은 결과. 그림 설명이 Ollama면 번역은 예전처럼 `translate_model`, 다른 프로그램이면 그림 설명
+  모델에 번역을 맡긴다.
+- 글자 읽기에 비전 모델을 골랐는데 실패하면 그 그림은 Tesseract로 읽고 로그에 `→ Tesseract로 대체`(사유별 1회)와 그림별
+  `(Tesseract 대체)`를 남긴다. 업로드 시작 때 진행 상태 로그에 `글자 읽기: …` / `그림 설명: 프로그램 (모델) - 실행 중/꺼짐,
+  모델 설치됨/없음/확인 불가`를 찍는다.
+- **서버 주소·외부 전송**(2026-12-12 사용자 결정 "외부 망도 허용"): http/https면 이 PC·사내·인터넷 주소 모두 허용.
+  계정정보(`user:pw@`)·쿼리·잘못된 형식은 거부. 이 PC가 아닌 주소를 설정 화면에서 저장하면 확인창(기본 '아니요' - 전송
+  대상 호스트, 이미지가 그 서버로 간다는 안내, http면 "암호화되지 않음(API 키 포함)", 인터넷 주소면 https 권장)을 띄우고,
+  설정 화면 연결 시험 결과와 업로드 시작 로그에 `호스트:포트 (외부 전송)`을 표시한다. 예전 config.json의 원격
+  `ollama_url`은 4.2.0처럼 확인창 없이 그대로 쓰고 로그에만 표시. 연결 시험·목록 불러오기는 이미지 없이 GET만.
+  리디렉션 미추적, 환경 프록시 미사용(`trust_env=False` - 프록시를 거쳐야 하는 망에서는 인터넷 주소가 안 될 수 있음,
+  매뉴얼 '자주 나는 문제'에 안내), 응답 8MB·시간 제한, 오류 문구에 이미지·키를 넣지 않음.
+- 업로드 중지는 모델 호출 사이(글자 읽기 → 그림 설명 → 번역)마다 확인한다. 호출 하나가 진행 중이면 그 응답(또는 시간 초과)
+  뒤에 멈춘다.
+- 설명 그림: `py -3.13 tools\make_model_images.py` → `help_images/model_*.png`.
+
 ## 문서 메타정보
 
 GUI "벡터저장소 파일등록" 상자의 "메타정보" 영역 값이 모든 등록 방식(파일/폴더/드래그 앤 드롭/텍스트 붙여넣기)의 텍스트·이미지 청크 metadata에 저장됨. 텍스트 청크의 기본 키(`source`, `title`, `type`, `chunk_index`)는 그대로임.
@@ -119,12 +152,17 @@ CLI(`python register.py`)는 입력 항목 없이 등록하며 자동 항목만 
   "mcp_url_shared": "공용(팀 공유) 저장소 MCP 서버 주소 - 개인과 별도 서버/키. 비워두면 공용 등록은 건너뜀",
   "ollama_url": "http://localhost:11434/api/generate",
   "vision_model": "moondream",
+  "caption_provider": "ollama (4.3.0: ollama / lmstudio / jan / llamacpp)",
+  "caption_url": "그림 설명 서버 주소(.../v1, Ollama가 아닐 때) - 비우면 프로그램별 기본값",
+  "caption_api_key": "LM Studio/Jan/llama-server에 인증을 켠 경우만",
+  "ocr_provider": "tesseract (4.3.0: tesseract / ollama / lmstudio / jan / llamacpp)",
+  "ocr_url": "", "ocr_model": "", "ocr_api_key": "",
   "tesseract_cmd": "Tesseract 실행 파일 경로",
   "process_images": "y",
   "store_image_base64": "y",
   "doc_type_options": ["제안서", "제안요청서", "과업지시서", "요구사항", "설계서", "시험", "매뉴얼", "회의록", "보고서", "기타"],
   "biz_type_options": ["SI 구축", "유지보수(운영)", "컨설팅", "연구개발(R&D)", "사내업무", "기타"],
-  "wiki_site_url": "사내 MediaWiki 주소 (예: pms.utinfo.co.kr)",
+  "wiki_site_url": "사내 MediaWiki 호스트 (예: pms.utinfo.co.kr - 4.3.0부터 화면에는 https://pms.utinfo.co.kr로 표시, https:// 붙인 값이 저장돼 있어도 동작, http://는 거부)",
   "wiki_path": "위키 경로 (예: /mediawiki/)",
   "wiki_username": "위키 로그인 계정 (봇 패스워드 형식이면 User@BotName)",
   "wiki_password": "위키 로그인 비밀번호(봇 패스워드 토큰)",

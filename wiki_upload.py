@@ -76,10 +76,98 @@ def save_wiki_credentials(username: str, password: str, site_url: str | None = N
     return register.write_config_file(register.CONFIG)
 
 
+# ---------------------------------------------------------------
+# 4.3.0: 위키 사이트 주소 표시는 https://호스트 형식. config.json에는 4.2.0처럼 호스트만 저장하지만, 어느 형식
+# (호스트만 / https://호스트 / https://호스트/mediawiki/ 등)이 저장돼 있어도 동작한다. mwclient.Site는 호스트만 받는다.
+# http:// 는 비밀번호가 평문으로 가므로 지원하지 않는다(접속은 늘 https).
+# ---------------------------------------------------------------
+def parse_wiki_site_input(value: str) -> tuple[str, str, str]:
+    """입력값 -> (호스트[:포트], 주소에 붙어 온 경로("" 또는 "/mediawiki/" 형태), 오류 문구("" 이면 정상)).
+    경로 끝의 api.php/index.php 같은 파일 이름은 떼어 낸다."""
+    from urllib.parse import urlsplit
+    value = (value or "").strip()
+    if not value:
+        return "", "", "위키 사이트 주소는 비워둘 수 없습니다."
+    lower = value.lower()
+    if lower.startswith("http://"):
+        return "", "", ("http:// 주소는 쓸 수 없습니다 - 위키 비밀번호가 암호화되지 않고 전송됩니다. "
+                        "https:// 주소를 입력하세요(이 프로그램은 위키에 https로만 접속합니다).")
+    if "://" in value and not lower.startswith("https://"):
+        return "", "", "위키 사이트 주소는 https://로 시작해야 합니다."
+    if not lower.startswith("https://"):
+        value = "https://" + value
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return "", "", "위키 사이트 주소 형식이 올바르지 않습니다(예: https://pms.utinfo.co.kr)."
+    host = parts.hostname or ""
+    if not host or parts.username or parts.password or any(c in host for c in " \\"):
+        return "", "", "위키 사이트 주소 형식이 올바르지 않습니다(예: https://pms.utinfo.co.kr)."
+    hostport = host + (f":{port}" if port else "")
+    path = parts.path or ""
+    segments = [seg for seg in path.split("/") if seg]
+    if segments and segments[-1].lower().endswith(".php"):
+        segments = segments[:-1]
+    extra = ("/" + "/".join(segments) + "/") if segments else ""
+    return hostport, extra, ""
+
+
+def resolve_site_and_path(site_input: str, path_input: str) -> tuple[str, str, bool, str]:
+    """설정 화면의 (주소, 경로) 입력 -> (호스트, 경로, 경로를 주소에서 옮겼는지, 오류). 자동 확인과 저장이 같은 규칙을 쓴다:
+    주소에 경로가 붙어 있으면 그 경로를 쓰고, 없으면 경로 칸 값(비었으면 "/")."""
+    host, extra, err = parse_wiki_site_input(site_input)
+    if err:
+        return "", "", False, err
+    path_input = (path_input or "").strip()
+    if extra:
+        return host, extra, extra != path_input, ""
+    return host, path_input or "/", False, ""
+
+
+def wiki_host(value: str) -> str:
+    """config의 wiki_site_url(어느 형식이든) -> mwclient.Site에 넘길 호스트[:포트]."""
+    host, _path, err = parse_wiki_site_input(value)
+    return host if not err else (value or "").strip()
+
+
+def display_wiki_site(value: str) -> str:
+    """화면·로그 표시용 https://호스트 (값이 비었으면 ""). 해석할 수 없는 값(예: http://…)은 원래 값을 그대로 보여 준다
+    - 앞에 https://를 덧붙여 망가뜨리지 않게."""
+    host, _path, err = parse_wiki_site_input(value)
+    if err:
+        return (value or "").strip()
+    return f"https://{host}"
+
+
+def wiki_api_url(cfg: dict) -> str:
+    path = (cfg.get("wiki_path") or "/").strip() or "/"
+    if not path.startswith("/"):
+        path = "/" + path
+    if not path.endswith("/"):
+        path += "/"
+    return f"https://{wiki_host(cfg.get('wiki_site_url', ''))}{path}api.php"
+
+
+def wiki_credentials_missing(cfg: dict) -> bool:
+    user, pw = (cfg.get("wiki_username") or "").strip(), cfg.get("wiki_password") or ""
+    return not user or not pw or "REPLACE_ME" in (user, pw) or not wiki_host(cfg.get("wiki_site_url", ""))
+
+
+def check_wiki_login(cfg: dict | None = None):
+    """4.3.0: 위키 로그인만 확인(문서는 바꾸지 않음). 업로드와 같은 접속 방식(https, 인증서 검증 끔 - 기존과 동일)."""
+    import connection_checks
+    cfg = cfg or get_wiki_config()
+    if wiki_credentials_missing(cfg):
+        return connection_checks.CheckResult(connection_checks.NOT_SET, "미설정")
+    return connection_checks.check_mediawiki(wiki_api_url(cfg), cfg["wiki_username"], cfg["wiki_password"],
+                                             verify=False)
+
+
 def get_wiki_site(cfg: dict | None = None) -> mwclient.Site:
     """위키에 로그인한 mwclient.Site 객체를 반환."""
     cfg = cfg or get_wiki_config()
-    site = mwclient.Site(cfg["wiki_site_url"], path=cfg["wiki_path"], connection_options={"verify": False})
+    site = mwclient.Site(wiki_host(cfg["wiki_site_url"]), path=cfg["wiki_path"], connection_options={"verify": False})
     site.login(cfg["wiki_username"], cfg["wiki_password"])
     return site
 
@@ -168,7 +256,7 @@ def upload_paths_to_wiki(
         return 0, 0
 
     cfg = get_wiki_config()
-    print(f"위키 로그인 중: {cfg['wiki_username']} @ {cfg['wiki_site_url']}")
+    print(f"위키 로그인 중: {cfg['wiki_username']} @ {display_wiki_site(cfg['wiki_site_url'])}")
     site = get_wiki_site(cfg)
     print(f"로그인 성공. 분류: {category or '(없음)'}")
 
@@ -269,8 +357,9 @@ def upload_sites_to_wiki(
         print("업로드할 URL이 없습니다. '제목' 한 줄, 'URL' 한 줄 형식으로 번갈아 입력하세요.")
         return 0, 0
 
-    print(f"위키 로그인 중...")
-    site = get_wiki_site()
+    cfg = get_wiki_config()
+    print(f"위키 로그인 중: {display_wiki_site(cfg['wiki_site_url'])}")
+    site = get_wiki_site(cfg)
     print(f"로그인 성공. 분류: {category or '(없음)'}, 대상 {len(pairs)}건")
 
     date_prefix = datetime.now().strftime("%Y-%m-%d")

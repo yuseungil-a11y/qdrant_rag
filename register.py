@@ -38,6 +38,9 @@ PATH에 있으면 자동으로 찾고, 없으면 config.json의 tesseract_cmd에
        (CPU 전용 PC 기준 가벼운 모델. GPU 있으면 llava, qwen2.5vl 등으로 교체 가능)
     Ollama가 꺼져 있거나 모델이 없어도 스크립트는 동작합니다 - 이 경우 캡션 없이
     OCR 텍스트(있으면)만으로 등록됩니다.
+    4.3.0부터 그림 설명·글자 읽기 각각 Ollama / LM Studio / Jan / llama.cpp(llama-server)를 고를 수 있습니다
+    (글자 읽기는 Tesseract 기본). 설정 > "이미지 처리 모델" 또는 config.json의 caption_provider/ocr_provider -
+    vision_models.py 참고. 이 PC가 아닌 서버 주소는 로그에 "(외부 전송)"으로 표시합니다.
 
 구버전 .doc/.ppt 지원(선택):
     antiword(.doc) 또는 LibreOffice(둘 다 변환용)가 설치되어 있으면 자동 사용됩니다.
@@ -82,6 +85,8 @@ from mcp.client.streamable_http import streamable_http_client as streamablehttp_
 from PIL import Image
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+import vision_models
 
 
 class _SuppressSSETeardownNoise(logging.Filter):
@@ -164,6 +169,15 @@ DEFAULT_CONFIG = {
     "process_images": "y",  # y: 이미지 추출/OCR/캡션 처리, n: 이미지는 건너뛰고 텍스트만 등록
     "store_image_base64": "y",  # y: 이미지 파일 자체를 base64로 인코딩해 Qdrant metadata에 함께 저장
     "translate_caption": "y",  # y: 영어 캡션을 한글로도 번역해서 함께 저장, n: 영어 캡션만 저장(더 빠름)
+    # 4.3.0: 이미지 처리 모델(vision_models.py). 기본값은 4.2.0과 같은 동작(그림 설명=Ollama, 글자 읽기=Tesseract).
+    # 그림 설명이 Ollama면 위 ollama_url/vision_model을 그대로 쓰고, 다른 프로그램이면 caption_url(.../v1)을 쓴다.
+    "caption_provider": "ollama",  # ollama / lmstudio / jan / llamacpp
+    "caption_url": "",  # 비우면 프로그램별 기본 주소
+    "caption_api_key": "",  # LM Studio/Jan/llama-server에 API 키를 켠 경우만
+    "ocr_provider": "tesseract",  # tesseract / ollama / lmstudio / jan / llamacpp (비전 모델 실패 시 Tesseract로 대체)
+    "ocr_url": "",
+    "ocr_model": "",
+    "ocr_api_key": "",
     "doc_type_options": DEFAULT_DOC_TYPE_OPTIONS,  # 메타정보 "문서유형" 선택 목록
     "biz_type_options": DEFAULT_BIZ_TYPE_OPTIONS,  # 메타정보 "사업유형" 선택 목록
     "last_doc_type": "",  # GUI가 마지막 선택값을 기억하는 용도
@@ -522,6 +536,16 @@ def save_mcp_urls(mcp_url: str, mcp_url_shared: str, mcp_url_proposal: str = "")
     return ok  # False면 파일 저장은 안 됐지만(읽기 실패 보호/쓰기 실패) 이번 실행에는 적용됨
 
 
+def save_window_state(state: dict) -> bool:
+    """4.3.0: 메인 창 크기·위치·위/아래 경계(window_layout.capture_state)를 config.json에 저장. 실패해도 예외 없이 False."""
+    try:
+        CONFIG["window_state"] = {k: state[k] for k in ("w", "h", "x", "y", "zoomed", "bottom") if k in state}
+        return write_config_file(CONFIG)
+    except Exception:
+        _log.exception("창 상태 저장 실패")
+        return False
+
+
 def get_option_list(key: str) -> list[str]:
     """config.json의 선택 목록(doc_type_options/biz_type_options)을 읽는다. 키가 없거나
     목록 형태가 아니거나 비어 있으면 기본 목록을 쓴다."""
@@ -631,17 +655,46 @@ def check_key_status(mcp_url: str, timeout: float = 5.0) -> dict:
     # 남아있을 수 있어 하위 호환으로 계속 걸러낸다.
     if not mcp_url or "REPLACE_ME" in mcp_url or "example.com" in mcp_url:
         return {"ok": False, "reason": "URL이 설정되지 않았습니다 (설정에서 실제 서버 주소를 입력하세요)",
-                "short": "URL 미설정"}
+                "short": "URL 미설정", "state": "not_set"}
+    import connection_checks
+    if connection_checks.qdrant_key_missing(mcp_url):
+        # 4.3.0: 주소는 있지만 key= 값이 비어 있음 - 실패가 아니라 "미설정"(회색)
+        return {"ok": False, "reason": "키 없음 - 설정 안 함", "short": "미설정", "state": "not_set"}
     try:
-        resp = requests.get(mcp_url, timeout=timeout)
+        # 4.3.0: 리디렉션은 같은 호스트(스킴·호스트·포트)일 때만 따라간다 - 키가 든 주소를 다른 호스트로 보내지 않게
+        url = mcp_url
+        for _ in range(4):
+            resp = requests.get(url, timeout=timeout, allow_redirects=False)
+            location = getattr(resp, "headers", {}).get("Location") if resp.status_code in (301, 302, 303, 307, 308) \
+                else None
+            if not isinstance(location, str) or not location:
+                break
+            from urllib.parse import urljoin
+            nxt = urljoin(url, location)
+            if not connection_checks._same_origin(url, nxt):
+                return {"ok": False, "reason": f"주소 오류(다른 호스트로 넘김, HTTP {resp.status_code})",
+                        "short": "주소 오류", "state": "addr"}
+            url = nxt
     except Exception as e:
-        return {"ok": False, "reason": mask_secrets(f"서버에 연결할 수 없습니다: {e}"), "short": "연결 실패"}
-    if resp.status_code == 401:
+        return {"ok": False, "reason": mask_secrets(f"서버에 연결할 수 없습니다: {e}"), "short": "연결 실패",
+                "state": "conn"}
+    code = resp.status_code
+    if 300 <= code < 400:
+        return {"ok": False, "reason": f"주소 오류(HTTP {code})", "short": "주소 오류", "state": "addr"}
+    if code == 401:
         try:
             reason = resp.json().get("reason") or "인증 실패"
         except Exception:
             reason = "인증 실패"
-        return {"ok": False, "reason": mask_secrets(reason), "short": "인증 실패"}
+        return {"ok": False, "reason": mask_secrets(reason), "short": "인증 실패", "state": "auth"}
+    # 4.3.0: 401 말고는 모두 정상으로 보던 것을 바로잡음 - 서버 오류(5xx)는 "연결 실패", 404는 "주소 오류".
+    # 세션 없이 보낸 GET에 MCP 앱이 주는 2xx/400/405/406은 인증을 통과한 것이므로 정상.
+    if code >= 500:
+        return {"ok": False, "reason": f"서버 연결 실패(HTTP {code})", "short": "연결 실패", "state": "conn"}
+    if code == 404:
+        return {"ok": False, "reason": "주소 오류(HTTP 404 - 주소를 확인하세요)", "short": "주소 오류", "state": "addr"}
+    if not (200 <= code < 300 or code in (400, 405, 406)):
+        return {"ok": False, "reason": f"서버 응답 오류(HTTP {code})", "short": "응답 오류", "state": "conn"}
     return {"ok": True, "reason": None, "short": None}
 
 
@@ -816,12 +869,22 @@ def find_tesseract(configured: str) -> str | None:
 
 SOFFICE_CMD = find_soffice()
 
-TESSERACT_CMD = find_tesseract(CONFIG["tesseract_cmd"])
-if OCR_LIB_AVAILABLE and TESSERACT_CMD:
-    pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
-    OCR_AVAILABLE = True
-else:
-    OCR_AVAILABLE = False
+TESSERACT_CMD = None
+OCR_AVAILABLE = False
+
+
+def apply_tesseract_cmd(configured: str):
+    """Tesseract 실행 파일을 다시 찾아 적용한다(시작할 때, 설정 화면에서 경로를 저장했을 때)."""
+    global TESSERACT_CMD, OCR_AVAILABLE
+    TESSERACT_CMD = find_tesseract(configured)
+    if OCR_LIB_AVAILABLE and TESSERACT_CMD:
+        pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
+        OCR_AVAILABLE = True
+    else:
+        OCR_AVAILABLE = False
+
+
+apply_tesseract_cmd(CONFIG["tesseract_cmd"])
 
 
 def chunk_text(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
@@ -896,7 +959,7 @@ OCR_MIN_SIDE = 1600  # 해상도 낮은 이미지(특히 인포그래픽 속 작
 # 크게 오름 - 예: 670x354짜리 인포그래픽은 원본으로 OCR하면 거의 다 깨지지만, 4배 키우면 대부분 정상 인식됨
 
 
-def ocr_image(img_path: Path) -> str:
+def _tesseract_ocr(img_path: Path) -> str:
     if not OCR_AVAILABLE:
         return ""
     try:
@@ -916,27 +979,130 @@ def ocr_image(img_path: Path) -> str:
         return ""
 
 
-def caption_image(img_path: Path) -> str:
-    """로컬 Ollama 비전 모델로 이미지의 의미를 설명하는 캡션을 생성."""
+# ---------------------------------------------------------------
+# 4.3.0: 이미지 처리 모델 선택(글자 읽기 / 그림 설명) - vision_models.py
+# ---------------------------------------------------------------
+def image_model_settings(role: str) -> "vision_models.RoleSettings":
+    """지금 설정(CONFIG)의 역할별 프로그램·주소·모델. 설정 화면에서 저장하면 다음 이미지부터 바로 반영된다."""
+    return vision_models.role_settings(CONFIG, role)
+
+
+def save_image_model_settings(role: str, provider: str, url: str, model: str, api_key: str = "",
+                              tesseract_cmd: str | None = None) -> tuple[bool, str]:
+    """설정 화면 "이미지 처리 모델" 저장. (저장 성공, 안내 문구 - 있으면 저장 안 함). 이 PC 밖 주소의 확인창은
+    호출하는 화면(gui.py)이 저장 전에 띄운다."""
+    global OLLAMA_URL, VISION_MODEL
+    if provider not in vision_models.provider_keys_for(role):
+        return False, "고를 수 없는 프로그램입니다."
+    if vision_models.is_server_provider(provider):
+        url = vision_models.normalize_base_url(provider, url) or vision_models.default_url(provider)
+        ok, reason = vision_models.validate_server_url(url)
+        if not ok:
+            return False, reason
+        if role == vision_models.ROLE_CAPTION and not model.strip() and provider != "llamacpp":
+            return False, "그림 설명에 쓸 모델을 고르세요."
+        if role == vision_models.ROLE_OCR and not model.strip() and provider != "llamacpp":
+            return False, "글자 읽기에 쓸 모델을 고르세요."
+    updates = vision_models.config_updates_for(role, provider, url, model, api_key)
+    if tesseract_cmd is not None:
+        updates["tesseract_cmd"] = tesseract_cmd.strip()
+    CONFIG.update(updates)
+    written = write_config_file(CONFIG)
+    OLLAMA_URL = CONFIG["ollama_url"]
+    VISION_MODEL = CONFIG["vision_model"]
+    if tesseract_cmd is not None:
+        apply_tesseract_cmd(CONFIG["tesseract_cmd"])
+    return written, ""
+
+
+def tesseract_status() -> tuple[bool, str]:
+    """(사용 가능, 설명). 한국어 데이터(kor) 여부도 확인한다(실행 파일을 한 번 호출 - 작업 스레드에서)."""
+    if not OCR_LIB_AVAILABLE:
+        return False, "pytesseract/Pillow 없음"
+    if not OCR_AVAILABLE:
+        return False, "설치 안 됨(실행 파일을 찾지 못함)"
     try:
-        img_b64 = base64.b64encode(img_path.read_bytes()).decode("utf-8")
-        resp = requests.post(
-            OLLAMA_URL,
-            json={
-                "model": VISION_MODEL,
-                "prompt": CAPTION_PROMPT,
-                "images": [img_b64],
-                "stream": False,
-            },
-            timeout=120,
-        )
-        resp.raise_for_status()
-        return resp.json().get("response", "").strip()
-    except requests.exceptions.ConnectionError:
-        # Ollama가 꺼져 있음 - 조용히 건너뜀 (파일마다 반복 출력 방지)
+        langs = pytesseract.get_languages(config="")
+    except Exception:
+        return True, "설치됨(언어 확인 불가)"
+    if "kor" in langs:
+        return True, "설치됨, 한국어 데이터 있음"
+    return True, "설치됨, 한국어 데이터 없음(영어만 인식 - 설치 때 Korean 체크 필요)"
+
+
+def _vision_payload(img_path: Path) -> tuple[bytes, str]:
+    """OpenAI 호환 서버에 보낼 (바이트, MIME). PNG/JPEG는 그대로, 그 밖의 형식은 PNG로 바꾼다."""
+    suffix = img_path.suffix.lower()
+    if suffix == ".png":
+        return img_path.read_bytes(), "image/png"
+    if suffix in (".jpg", ".jpeg"):
+        return img_path.read_bytes(), "image/jpeg"
+    img = Image.open(img_path)
+    if img.mode not in ("RGB", "RGBA", "L", "LA"):
+        img = img.convert("RGBA")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue(), "image/png"
+
+
+def _describe_with_model(settings, img_path: Path, prompt: str) -> str:
+    if settings.provider == "ollama":
+        # 4.2.0 이하와 같은 요청(원본 바이트 그대로)
+        return vision_models.describe_image(settings, img_path.read_bytes(), "", prompt)
+    data, mime = _vision_payload(img_path)
+    return vision_models.describe_image(settings, data, mime, prompt)
+
+
+# 한 번의 등록(main) 안에서 같은 사유의 대체·실패 안내는 한 번만 자세히 쓴다(이미지마다 같은 줄이 쌓이지 않게)
+_IMAGE_MODEL_NOTICES: set = set()
+
+
+def _notice_once(key, message: str):
+    if key in _IMAGE_MODEL_NOTICES:
+        return
+    _IMAGE_MODEL_NOTICES.add(key)
+    print(message)
+
+
+def ocr_image_detail(img_path: Path) -> tuple[str, str]:
+    """(글자, 처리 방식 표시). 비전 모델을 골랐는데 실패하면 Tesseract로 대체하고 로그에 남긴다.
+    표시: "" = 설정대로 처리, "Tesseract 대체" = 비전 모델 실패로 대체함."""
+    settings = image_model_settings(vision_models.ROLE_OCR)
+    if settings.provider == "tesseract":
+        return _tesseract_ocr(img_path), ""
+    _raise_if_stopped()
+    try:
+        return _describe_with_model(settings, img_path, vision_models.OCR_PROMPT), ""
+    except vision_models.ModelServerError as e:
+        reason = e.message
+    except Exception as e:  # 이미지 파일 읽기·변환 실패 등
+        reason = f"{type(e).__name__}"
+    _raise_if_stopped()  # 중지 요청이면 대체 처리하지 않고 멈춘다
+    _notice_once(("ocr_fallback", settings.provider, reason),
+                 f"    [글자 읽기] {settings.label}({settings.model or '모델 미지정'}) 실패: {reason} "
+                 f"→ Tesseract로 대체합니다" + ("" if OCR_AVAILABLE else "(Tesseract도 없어 글자 읽기 생략)"))
+    return _tesseract_ocr(img_path), "Tesseract 대체"
+
+
+def ocr_image(img_path: Path) -> str:
+    return ocr_image_detail(img_path)[0]
+
+
+def caption_image(img_path: Path) -> str:
+    """설정된 프로그램(기본 Ollama)의 비전 모델로 이미지의 의미를 설명하는 캡션을 생성."""
+    settings = image_model_settings(vision_models.ROLE_CAPTION)
+    _raise_if_stopped()
+    try:
+        return _describe_with_model(settings, img_path, CAPTION_PROMPT)
+    except vision_models.ModelServerError as e:
+        if e.kind == vision_models.ERR_CONNECT:
+            # 프로그램이 꺼져 있음 - 조용히 건너뜀(시작할 때 상태를 이미 알렸고, 파일마다 반복 출력 방지)
+            return ""
+        _notice_once(("caption_fail", settings.provider, e.message),
+                     f"    [캡션 생성 실패] {img_path.name}: {settings.label} - {e.message}")
         return ""
     except Exception as e:
-        print(f"    [캡션 생성 실패] {img_path.name}: {e}")
+        print(f"    [캡션 생성 실패] {img_path.name}: {type(e).__name__}")
         return ""
 
 
@@ -947,27 +1113,53 @@ TRANSLATE_PROMPT_TEMPLATE = (
 
 
 def translate_to_korean(text: str) -> str:
-    """moondream이 생성한 영어 캡션을 일반 텍스트 LLM(TRANSLATE_MODEL)으로 한글 번역한다.
-    moondream 자체는 한글 출력 품질이 낮아 캡션 생성은 영어로 하고, 번역만 별도 모델에 맡기는 방식."""
+    """영어 캡션을 한글로 번역한다. 그림 설명이 Ollama면 예전처럼 번역 전용 모델(TRANSLATE_MODEL)을, 다른
+    프로그램이면 그림 설명에 쓰는 모델 자체에 번역을 맡긴다(그 프로그램에 번역 모델이 따로 있다고 가정할 수 없어서)."""
     if not text.strip():
         return ""
+    settings = image_model_settings(vision_models.ROLE_CAPTION)
+    _raise_if_stopped()
     try:
-        resp = requests.post(
-            OLLAMA_URL,
-            json={
-                "model": TRANSLATE_MODEL,
-                "prompt": TRANSLATE_PROMPT_TEMPLATE.format(text=text),
-                "stream": False,
-            },
-            timeout=60,
-        )
-        resp.raise_for_status()
-        return resp.json().get("response", "").strip()
-    except requests.exceptions.ConnectionError:
+        return vision_models.generate_text(
+            settings, TRANSLATE_PROMPT_TEMPLATE.format(text=text),
+            model=TRANSLATE_MODEL if settings.provider == "ollama" else None)
+    except vision_models.ModelServerError as e:
+        if e.kind == vision_models.ERR_CONNECT:
+            return ""
+        _notice_once(("translate_fail", settings.provider, e.message), f"    [캡션 번역 실패] {e.message}")
         return ""
     except Exception as e:
-        print(f"    [캡션 번역 실패] {e}")
+        print(f"    [캡션 번역 실패] {type(e).__name__}")
         return ""
+
+
+def image_model_report_lines() -> list[str]:
+    """업로드 시작 때 진행 상태 로그에 남길 이미지 처리 모델 설정·상태(네트워크 확인 포함 - 작업 스레드에서)."""
+    lines = []
+    ocr = image_model_settings(vision_models.ROLE_OCR)
+    tess_ok, tess_text = tesseract_status()
+    if ocr.provider == "tesseract":
+        lines.append(f"글자 읽기: Tesseract - {tess_text}")
+    else:
+        st = vision_models.check_status(ocr.provider, ocr.url, ocr.model, ocr.api_key)
+        dest = vision_models.transfer_label(ocr.url)
+        lines.append(f"글자 읽기: {ocr.label} ({ocr.model or '불러온 모델'})" + (f" → {dest}" if dest else "")
+                     + f" - {st.summary()}"
+                     f" / 실패하면 Tesseract로 대체(Tesseract: {tess_text})")
+    cap = image_model_settings(vision_models.ROLE_CAPTION)
+    st = vision_models.check_status(cap.provider, cap.url, cap.model, cap.api_key)
+    dest = vision_models.transfer_label(cap.url)
+    line = (f"그림 설명: {cap.label} ({cap.model or '불러온 모델'})" + (f" → {dest}" if dest else "")
+            + f" - {st.summary()}")
+    if st.running is False:
+        line += " → 그림 설명 없이 진행합니다"
+        if cap.provider == "ollama":
+            line += " (ollama serve 로 실행하세요)"
+    elif st.model_state == vision_models.STATE_MISSING:
+        cmd = vision_models.model_pull_command(cap.provider, cap.model)
+        line += " → 그림 설명이 비어 있을 수 있습니다" + (f" ({cmd} 로 받으세요)" if cmd else "")
+    lines.append(line)
+    return lines
 
 
 MAX_IMAGES_PER_PAGE = 3  # 페이지/슬라이드/시트당 처리(추출+OCR+캡션)할 최대 이미지 수, 큰 순서대로
@@ -994,11 +1186,16 @@ def save_and_analyze_image(image_bytes: bytes, ext: str, img_out_dir: Path, base
     img_path = img_out_dir / img_filename
     img_path.write_bytes(image_bytes)
 
-    ocr_text = ocr_image(img_path)
+    # 4.3.0: 모델 호출 사이마다 업로드 중지를 확인한다(호출 하나가 길 수 있어서)
+    _raise_if_stopped()
+    ocr_text, ocr_note = ocr_image_detail(img_path)
+    _raise_if_stopped()
     caption = caption_image(img_path)
+    _raise_if_stopped()
     caption_ko = translate_to_korean(caption) if caption and TRANSLATE_CAPTION else ""
+    ocr_suffix = f"({ocr_note})" if ocr_note else ""
     status = [
-        f"OCR {len(ocr_text)}자" if ocr_text else "OCR 없음",
+        f"OCR {len(ocr_text)}자{ocr_suffix}" if ocr_text else f"OCR 없음{ocr_suffix}",
         "캡션 O" if caption else "캡션 없음",
         "번역 O" if caption_ko else "번역 없음" if TRANSLATE_CAPTION else "번역 꺼짐",
     ]
@@ -1386,10 +1583,102 @@ async def _wait_retry_or_stop(delay: float) -> bool:
     return await asyncio.to_thread(event.wait, delay)
 
 
-def _count_stored(n: int):
+def _count_stored(n: int, store_tool: str | None = None):
     counter = _STORED_COUNTER.get()
     if counter is not None and n:
         counter["stored"] += n
+        if store_tool is not None:  # 4.3.0: 저장소별 저장 수(자동 재전송 판정용)
+            by_store = counter.setdefault("by_store", {})
+            by_store[store_tool] = by_store.get(store_tool, 0) + n
+
+
+# ---------------------------------------------------------------
+# 4.3.0: 실패 파일 자동 재전송 - 판정 근거가 되는 저장소별 기록
+# ---------------------------------------------------------------
+# 저장 호출 구조(이 파일): _store_in_batches가 묶음 저장 툴(qdrant_store*_batch)을 부르고, 툴이 오류 결과(isError)를
+# 돌려주면 같은 묶음을 STORE_MAX_RETRIES번 다시 보낸 뒤 항목별 저장(_call_store_with_retry, 항목마다 재시도)으로 넘어간다.
+# 즉 기존 코드도 "툴 오류 결과 = 저장되지 않음"으로 보고 같은 내용을 다시 보내고 있다 - 자동 재전송도 같은 기준을 쓴다.
+# 반대로 호출 자체가 예외(응답 유실·시간 초과·연결 끊김)로 끝나면 서버가 이미 저장했을 수 있어 "불확실"로 기록하고
+# 자동 재전송하지 않는다. 단 요청을 보내기 전에 끊긴 것이 확실한 예외(연결 거부·이미 닫힌 연결)는 불확실로 보지 않는다.
+def _store_counter_note(kind: str, store_tool: str, value=1):
+    counter = _STORED_COUNTER.get()
+    if counter is None:
+        return
+    if kind == "uncertain":
+        counter.setdefault("uncertain", set()).add(store_tool)
+    elif kind == "failed_items":
+        d = counter.setdefault("failed_items", {})
+        d[store_tool] = d.get(store_tool, 0) + value
+    elif kind == "error":
+        counter.setdefault("last_error", {})[store_tool] = str(value)[:300]
+
+
+def _exception_leaves(exc: BaseException):
+    if isinstance(exc, BaseExceptionGroup):
+        for inner in exc.exceptions:
+            yield from _exception_leaves(inner)
+    else:
+        yield exc
+
+
+def _not_sent_error(exc: BaseException) -> bool:
+    """요청이 서버에 가지 않은 것이 확실한 예외(연결 거부, 이미 닫힌/끊어진 전송 통로)."""
+    names = {"ConnectError", "ConnectionRefusedError", "ClosedResourceError", "BrokenResourceError"}
+    leaves = list(_exception_leaves(exc))
+    return bool(leaves) and all(type(e).__name__ in names for e in leaves)
+
+
+_TRANSIENT_NAMES = {
+    "ConnectError", "ConnectionRefusedError", "ConnectionResetError", "ConnectionAbortedError", "ConnectionError",
+    "TimeoutError", "ReadTimeout", "WriteTimeout", "ConnectTimeout", "PoolTimeout", "TimeoutException",
+    "RemoteProtocolError", "ReadError", "WriteError", "NetworkError", "ClosedResourceError", "BrokenResourceError",
+    "EndOfStream", "McpError", "StoreFailed",
+}
+_PERMANENT_TEXT_RE = re.compile(r"\b401\b|Unauthorized|인증 실패|\b403\b|Forbidden", re.IGNORECASE)
+
+
+def is_transient_error(exc: BaseException) -> bool:
+    """일시적 오류(네트워크·서버 응답 문제)인지. 파일 형식·암호·손상·파일 없음·인증 실패(401) 등은 영구 오류."""
+    if _PERMANENT_TEXT_RE.search(describe_exception(exc)):
+        return False
+    leaves = list(_exception_leaves(exc))
+    return bool(leaves) and all(type(e).__name__ in _TRANSIENT_NAMES for e in leaves)
+
+
+# 4.3.0(QA M3): 저장 툴이 돌려준 오류 결과(isError) 문구로 자동 재전송 여부를 정한다. 판정이 애매하면 재전송하지 않는다.
+# - 시간 초과 계열: 서버(Qdrant 60초 시간 초과 등)가 늦게라도 저장했을 수 있음 -> 불확실(재전송 안 함)
+# - 권한·입력값 오류: 다시 보내도 같음 -> 영구 오류(재전송 안 함)
+# - 일시적 서버 오류(500/502/503/429, 연결 문제)만 재전송 대상
+_TOOL_ERR_UNCERTAIN_RE = re.compile(r"time(d)?[ -]?out|시간 초과|deadline|\b504\b|gateway time", re.IGNORECASE)
+_TOOL_ERR_PERMANENT_RE = re.compile(
+    r"\b40[0134]\b|\b422\b|unauthori[sz]ed|forbidden|permission|권한|인증|invalid|validation|bad request|"
+    r"not allowed|입력|형식|too large|\b413\b", re.IGNORECASE)
+_TOOL_ERR_TRANSIENT_RE = re.compile(
+    r"\b50[023]\b|\b429\b|service unavailable|bad gateway|internal server error|temporar|try again|"
+    r"too many requests|connection|연결", re.IGNORECASE)
+
+
+def classify_tool_error(message: str) -> str:
+    """"uncertain" / "permanent" / "transient" / "unclear"(애매 - 재전송하지 않음)."""
+    message = message or ""
+    if _TOOL_ERR_UNCERTAIN_RE.search(message):
+        return "uncertain"
+    if _TOOL_ERR_PERMANENT_RE.search(message):
+        return "permanent"
+    if _TOOL_ERR_TRANSIENT_RE.search(message):
+        return "transient"
+    return "unclear"
+
+
+def _note_tool_error(store_tool: str, message: str):
+    counter = _STORED_COUNTER.get()
+    if counter is None:
+        return
+    counter.setdefault("error_kinds", {}).setdefault(store_tool, set()).add(classify_tool_error(message))
+
+
+class StoreFailed(Exception):
+    """파일 내용을 만들었지만 어떤 저장소에도(또는 일부 저장소에) 한 항목도 저장하지 못함(서버가 저장 요청을 거부)."""
 
 # 개인/공용 저장소는 서로 다른 MCP 서버(URL)일 수 있어 별도 연결이 필요하다.
 # (store_tool, mcp_url) 튜플로 "어디에 어떤 툴로 저장할지"를 나타낸다.
@@ -1458,10 +1747,13 @@ async def _call_store_with_retry(session: ClientSession, store_tool: str, info: 
             result = await session.call_tool(store_tool, {"information": info, "metadata": metadata})
         except Exception as e:
             message = describe_exception(e)
+            if not _not_sent_error(e):
+                _store_counter_note("uncertain", store_tool)  # 서버가 저장했을 수도 있음
         else:
             if not _is_tool_error(result):
                 return True
             message = "\n".join(b.text for b in result.content if hasattr(b, "text")) or str(result)
+            _note_tool_error(store_tool, message)
         if attempt < STORE_MAX_RETRIES:
             if await _wait_retry_or_stop(STORE_RETRY_DELAY):
                 return False  # 중지 요청 - 재시도하지 않음(호출한 쪽이 중지로 처리)
@@ -1469,6 +1761,7 @@ async def _call_store_with_retry(session: ClientSession, store_tool: str, info: 
     page = metadata.get("page")
     where = f"{label}" + (f" ({page}페이지)" if page is not None else "")
     print(f"[오류] {STORE_MAX_RETRIES}번 재시도했지만 저장 실패 - {where}: {message}")
+    _store_counter_note("error", store_tool, message)
     return False
 
 
@@ -1493,7 +1786,7 @@ async def _store_group_individually(
             done += 1
             if ok:
                 succeeded.append((info, metadata))
-                _count_stored(1)
+                _count_stored(1, store_tool)
             _report(progress_callback, done, total, unit_label)
 
     await asyncio.gather(*(store_one(info, metadata) for info, metadata in group))
@@ -1523,6 +1816,7 @@ async def _store_in_batches(
     use_batch = True
     done = 0
     succeeded: list[tuple[str, dict]] = []
+    last_message = ""
 
     for start in range(0, total, batch_size):
         _raise_if_stopped()  # 묶음 전송 사이에서 중지
@@ -1533,13 +1827,20 @@ async def _store_in_batches(
             batch_ok = False
             last_message = ""
             for attempt in range(1, STORE_MAX_RETRIES + 1):
-                result = await session.call_tool(batch_tool, {"items": items})
+                try:
+                    result = await session.call_tool(batch_tool, {"items": items})
+                except Exception as e:
+                    if not _not_sent_error(e):
+                        _store_counter_note("uncertain", store_tool)  # 응답 유실·시간 초과 - 저장됐을 수도 있음
+                    _store_counter_note("error", store_tool, describe_exception(e))
+                    raise
                 if not _is_tool_error(result):
                     batch_ok = True
                     break
                 last_message = "\n".join(b.text for b in result.content if hasattr(b, "text")) or str(result)
                 if "Unknown tool" in last_message:
                     break
+                _note_tool_error(store_tool, last_message)
                 if attempt < STORE_MAX_RETRIES:
                     if await _wait_retry_or_stop(STORE_RETRY_DELAY):
                         raise RegistrationStopped()  # 재시도 대기 중 중지 - 이 묶음은 저장되지 않음
@@ -1547,7 +1848,7 @@ async def _store_in_batches(
             if batch_ok:
                 done = min(start + batch_size, total)
                 succeeded.extend(group)
-                _count_stored(len(group))
+                _count_stored(len(group), store_tool)
                 _report(progress_callback, done, total, unit_label)
                 continue
 
@@ -1566,6 +1867,10 @@ async def _store_in_batches(
         succeeded.extend(group_succeeded)
 
     failed_count = total - len(succeeded)
+    if failed_count > 0 and not _stop_requested():
+        _store_counter_note("failed_items", store_tool, failed_count)
+        if use_batch and last_message:
+            _store_counter_note("error", store_tool, last_message)
     if failed_count > 0:
         print(
             f"[안내] {unit_label}: 총 {total}개 중 {failed_count}개는 재시도 후에도 끝내 저장 실패 "
@@ -1853,6 +2158,31 @@ TEXT_AND_IMAGE_PROCESSORS = {
 }
 
 
+# 자동 재전송 중이면 "재시도 1/2" 같은 표시(완료 로그 머리에 붙임)
+_RETRY_LABEL: contextvars.ContextVar = contextvars.ContextVar("register_retry_label", default="")
+
+
+def _print_file_done(path: Path, detail: str):
+    """파일 하나의 저장이 끝났을 때. 어떤 저장소에 한 항목도 저장하지 못했으면(서버가 모두 거부) 실패로 올리고, 일부 항목만
+    실패했으면 "일부 실패"로 표시한다(일부 저장된 파일은 중복 위험 때문에 자동 재전송하지 않음)."""
+    counter = _STORED_COUNTER.get() or {}
+    failed = counter.get("failed_items") or {}
+    by_store = counter.get("by_store") or {}
+    empty = [tool for tool, n in failed.items() if n and not by_store.get(tool)]
+    if empty:
+        reasons = "; ".join(f"{_target_label(t)}: {mask_secrets((counter.get('last_error') or {}).get(t, ''))[:150]}"
+                            for t in empty)
+        raise StoreFailed(f"저장소가 저장 요청을 모두 거부함 ({reasons})")
+    label = _RETRY_LABEL.get()
+    if any(failed.values()):
+        print(f"등록 완료(일부 실패{', ' + label if label else ''}): {path.name} ({detail})")
+        print(f"[안내] {path.name}: 일부 항목만 저장되어 자동 재전송하지 않습니다(다시 보내면 저장된 부분이 중복됨). "
+              "필요하면 '벡터저장소 파일 단위삭제'로 지운 뒤 다시 등록하세요.")
+        counter["partial_items"] = True
+        return
+    print(f"등록 완료{f'({label})' if label else ''}: {path.name} ({detail})")
+
+
 async def register_file(
     sessions: list[tuple[ClientSession, str]], path: Path, progress_callback=None, doc_meta: dict | None = None,
 ):
@@ -1868,7 +2198,7 @@ async def register_file(
             if images_meta else []
         )
         write_extraction_dump(path, text_records, image_records)
-        print(f"등록 완료: {path.name} (텍스트 {len(text_records)}청크, 이미지 {len(image_records)}개)")
+        _print_file_done(path, f"텍스트 {len(text_records)}청크, 이미지 {len(image_records)}개")
         return
 
     if ext in IMAGE_EXTS:
@@ -1888,7 +2218,7 @@ async def register_file(
         doc_context = file_doc_context(path, doc_meta)
         image_records = await register_images(sessions, path, meta, progress_callback, doc_context)
         write_extraction_dump(path, [], image_records)
-        print(f"등록 완료: {path.name} (이미지 {len(image_records)}개)")
+        _print_file_done(path, f"이미지 {len(image_records)}개")
         return
 
     text = read_text_only(path)
@@ -1898,12 +2228,12 @@ async def register_file(
     doc_context = file_doc_context(path, doc_meta)
     text_records = await register_text_chunks(sessions, path, text, progress_callback, doc_context)
     write_extraction_dump(path, text_records, [])
-    print(f"등록 완료: {path.name} (텍스트 {len(text_records)}청크)")
+    _print_file_done(path, f"텍스트 {len(text_records)}청크")
 
 
 async def register_targets(
     sessions: list[tuple[ClientSession, str]], targets: list[Path], progress_callback=None, stop_event=None,
-    doc_meta: dict | None = None,
+    doc_meta: dict | None = None, outcomes: list | None = None,
 ):
     """파일/폴더가 섞인 경로 목록을 받아 실제 파일 목록으로 펼친 뒤 등록.
     stop_event(threading.Event)가 set되면 멈춘다. 4.2.0부터는 파일 경계뿐 아니라 파일 안(읽기/변환/OCR의
@@ -1936,7 +2266,8 @@ async def register_targets(
             if stop_event is not None and stop_event.is_set():
                 _report_stopped(files, i, None, total)
                 return True
-            stopped_here = await _register_one_file(sessions, f, i, total, progress_callback, doc_meta, failed_files)
+            stopped_here = await _register_one_file(sessions, f, i, total, progress_callback, doc_meta, failed_files,
+                                                    outcomes=outcomes)
             if stopped_here is not None:
                 _report_stopped(files, i, stopped_here, total)
                 return True
@@ -1974,8 +2305,158 @@ def _report_stopped(files: list[Path], index: int, stored_in_current: int | None
               "등록해 둔 내용도 함께 지워집니다).")
 
 
-async def _register_one_file(sessions, f: Path, i: int, total: int, progress_callback, doc_meta, failed_files):
-    """파일 하나 등록. 중지되면 그 파일에서 저장에 성공한 항목 수(0 이상)를, 아니면 None을 돌려준다."""
+# ---------------------------------------------------------------
+# 4.3.0: 실패 파일 자동 재전송(최대 2회). 아무것도 저장되지 않은 저장소에만 다시 보낸다.
+# ---------------------------------------------------------------
+AUTO_RETRY_DELAYS = (3, 10)  # 1차·2차 재전송 전 대기(초) - 업로드 중지(Event)로 즉시 깨어남
+
+RETRY = "retry"
+OK_RESULT = "ok"
+NO_RETRY_PARTIAL = "partial"
+NO_RETRY_UNCERTAIN = "uncertain"
+NO_RETRY_PERMANENT = "permanent"
+
+
+def classify_outcome(outcome: dict) -> tuple[str, list[str], str]:
+    """파일 결과 -> (판정, 다시 보낼 저장소 툴 목록, 안내 문구).
+    - 성공: 오류 없음 + 실패 항목 없음
+    - 영구 오류(형식·암호·손상·파일 없음·401 등): 재전송 안 함
+    - 저장소별로: 불확실(응답 유실·시간 초과로 끝난 저장 호출) -> 재전송 안 함 / 일부 저장(저장 수 > 0) -> 재전송 안 함 /
+      저장 0 -> 그 저장소만 재전송. 저장이 다 끝난 저장소에는 다시 보내지 않는다."""
+    counter = outcome.get("counter") or {}
+    error = outcome.get("error")
+    failed = counter.get("failed_items") or {}
+    by_store = counter.get("by_store") or {}
+    uncertain = counter.get("uncertain") or set()
+    if outcome.get("stopped"):
+        return NO_RETRY_PARTIAL, [], "중지됨"
+    if error is None and not any(failed.values()):
+        return OK_RESULT, [], ""
+    if error is not None and not is_transient_error(error):
+        return NO_RETRY_PERMANENT, [], describe_exception(error)
+    retry_tools, notes = [], []
+    kinds = counter.get("error_kinds") or {}
+    permanent_only = True
+    for tool in outcome.get("tools") or []:
+        stored, failed_n = by_store.get(tool, 0), failed.get(tool, 0)
+        tool_kinds = kinds.get(tool) or set()
+        if tool in uncertain or "uncertain" in tool_kinds:
+            permanent_only = False
+            notes.append(f"{_target_label(tool)}: 저장 여부 불확실(응답 유실·시간 초과 - 서버가 늦게 저장했을 수 있음)")
+        elif stored == 0 and (failed_n or error is not None) and "permanent" in tool_kinds:
+            notes.append(f"{_target_label(tool)}: 다시 보내도 해결되지 않는 오류(권한·입력값)")
+        elif stored == 0 and (failed_n or error is not None) and "unclear" in tool_kinds:
+            permanent_only = False
+            notes.append(f"{_target_label(tool)}: 오류 원인이 분명하지 않아 다시 보내지 않음")
+        elif stored > 0 and (failed_n or error is not None):
+            permanent_only = False
+            notes.append(f"{_target_label(tool)}: 일부만 저장됨({stored}개)")
+        elif stored == 0 and (failed_n or error is not None):
+            permanent_only = False
+            retry_tools.append(tool)
+        # stored > 0 이고 실패 없음: 이 저장소는 끝남
+    if retry_tools:
+        return RETRY, retry_tools, "; ".join(notes)
+    if notes and permanent_only:
+        return NO_RETRY_PERMANENT, [], "; ".join(notes)
+    if any("불확실" in n or "분명하지 않아" in n for n in notes):
+        return NO_RETRY_UNCERTAIN, [], "; ".join(notes)
+    return NO_RETRY_PARTIAL, [], "; ".join(notes)
+
+
+async def auto_retry_failed(
+    outcomes: list[dict], store_targets: list[StoreTarget], doc_meta: dict | None, stop_event=None,
+    open_sessions=None, delays=AUTO_RETRY_DELAYS,
+) -> tuple[bool, int, int]:
+    """첫 번째 등록이 끝난 뒤 실패 파일을 자동으로 다시 보낸다. (중지됨, 재시도로 성공 수, 최종 실패 수).
+    open_sessions(stack, targets) -> [(session, tool)] 은 시험에서 가짜 세션을 넣기 위한 것(기본: MCP 연결을 새로 엶 -
+    첫 연결이 끊겨 실패한 경우에도 다시 시도할 수 있게)."""
+    pending: list[tuple[Path, list[str]]] = []
+    final_fail = 0
+    for o in outcomes:
+        kind, tools, note = classify_outcome(o)
+        name = o["path"].name
+        if kind == RETRY:
+            pending.append((o["path"], tools))
+            if note:
+                print(f"[안내] {name}: {note} - 그 저장소에는 다시 보내지 않습니다(중복 방지).")
+        elif kind == NO_RETRY_PERMANENT:
+            final_fail += 1
+            print(f"[안내] {name}: 다시 보내도 해결되지 않는 오류라 자동 재전송하지 않습니다 - {note}")
+        elif kind in (NO_RETRY_PARTIAL, NO_RETRY_UNCERTAIN) and o.get("error") is not None:
+            final_fail += 1
+            print(f"[안내] {name}: 자동 재전송하지 않습니다(중복 저장 위험) - {note}. 필요하면 '벡터저장소 파일 단위삭제'로 "
+                  "지운 뒤 다시 등록하세요.")
+    if not pending:
+        return False, 0, final_fail
+    if open_sessions is None:
+        open_sessions = _open_store_sessions
+    rounds = len(delays)
+    retried_ok = 0
+    token = _STOP_EVENT.set(stop_event)
+    try:
+        for r, delay in enumerate(delays, start=1):
+            if not pending:
+                break
+            label = f"재시도 {r}/{rounds}"
+            print(f"[{label}] 실패한 파일 {len(pending)}개를 {delay}초 뒤 다시 보냅니다(아무것도 저장되지 않은 저장소에만).")
+            if await _wait_retry_or_stop(delay):
+                print(f"[안내] 사용자 요청으로 자동 재전송을 중단했습니다(남은 {len(pending)}개는 실패로 남음).")
+                return True, retried_ok, final_fail + len(pending)
+            tools_needed = {t for _p, tools in pending for t in tools}
+            targets = [(t, url) for t, url in store_targets if t in tools_needed]
+            next_pending: list[tuple[Path, list[str]]] = []
+            async with AsyncExitStack() as stack:
+                try:
+                    sessions = await open_sessions(stack, targets)
+                except Exception as e:  # 연결 자체가 안 됨 - 이번 회차는 모두 실패, 다음 회차에 다시
+                    print(f"[{label}] 저장소에 연결하지 못했습니다: {describe_exception(e)}")
+                    continue
+                for idx, (path, tools) in enumerate(pending):
+                    if _stop_requested():
+                        print(f"[안내] 사용자 요청으로 자동 재전송을 중단했습니다.")
+                        return True, retried_ok, final_fail + len(pending) - idx + len(next_pending)
+                    print(f"[{label}] {path.name} → {', '.join(_target_label(t) for t in tools)}")
+                    subset = [(sess, tool) for sess, tool in sessions if tool in tools]
+                    result: list = []
+                    stopped_here = await _register_one_file(subset, path, idx, len(pending), None, doc_meta, [],
+                                                            outcomes=result, retry_label=label)
+                    if stopped_here is not None:
+                        print(f"[안내] 사용자 요청으로 자동 재전송을 중단했습니다.")
+                        return True, retried_ok, final_fail + len(pending) - idx + len(next_pending)
+                    kind, again, note = classify_outcome(result[0])
+                    if kind == OK_RESULT:
+                        retried_ok += 1
+                    elif kind == RETRY:
+                        next_pending.append((path, again))
+                    else:
+                        final_fail += 1
+                        print(f"[안내] {path.name}: 더 이상 자동 재전송하지 않습니다 - {note}")
+            pending = next_pending
+    finally:
+        _STOP_EVENT.reset(token)
+    final_fail += len(pending)
+    for path, _tools in pending:
+        print(f"[안내] 자동 재전송 후에도 실패: {path.name}")
+    return False, retried_ok, final_fail
+
+
+async def _open_store_sessions(stack: AsyncExitStack, targets: list[StoreTarget]):
+    sessions = []
+    for tool, url in targets:
+        mcp_streams = await stack.enter_async_context(streamablehttp_client(url))
+        read, write = mcp_streams[0], mcp_streams[1]
+        session = await stack.enter_async_context(ClientSession(read, write))
+        await session.initialize()
+        sessions.append((session, tool))
+    return sessions
+
+
+async def _register_one_file(sessions, f: Path, i: int, total: int, progress_callback, doc_meta, failed_files,
+                             outcomes: list | None = None, retry_label: str = ""):
+    """파일 하나 등록. 중지되면 그 파일에서 저장에 성공한 항목 수(0 이상)를, 아니면 None을 돌려준다.
+    4.3.0: outcomes에 파일별 결과(저장소별 저장 수·실패 항목·불확실 여부·오류)를 남긴다(자동 재전송 판정용).
+    retry_label이 있으면 자동 재전송 중(진행 이벤트는 보내지 않고 로그만 - 첫 번째 진행의 파일 번호와 섞이지 않게)."""
     def _unit_progress(unit_index, unit_total, unit_label, i=i, f=f, stored=None):
         # 읽기/변환/OCR 단계의 진행 보고 지점에서 중지를 확인한다. 전송("저장"/"이미지 저장") 보고는 동시
         # 저장 작업 안에서도 불리므로 여기서 멈추지 않는다(전송은 묶음 사이에서 따로 확인).
@@ -1994,15 +2475,27 @@ async def _register_one_file(sessions, f: Path, i: int, total: int, progress_cal
         except Exception:
             pass
 
-    counter = {"stored": 0}
+    counter = {"stored": 0, "by_store": {}, "failed_items": {}, "uncertain": set(), "last_error": {}}
     counter_token = _STORED_COUNTER.set(counter)
+    label_token = _RETRY_LABEL.set(retry_label)
+    outcome = {"path": f, "counter": counter, "error": None, "tools": [tool for _s, tool in sessions]}
+    if outcomes is not None:
+        outcomes.append(outcome)
+    if retry_label:
+        progress_callback = None
     _unit_progress(0, 1, "")  # 파일 시작 - 결과 로그보다 먼저 파일 번호를 알려야 같은 이름 파일이 구분된다
     try:
         _raise_if_stopped()
         await register_file(sessions, f, progress_callback=_unit_progress, doc_meta=doc_meta)
     except RegistrationStopped:
+        outcome["stopped"] = True
         return counter["stored"]
     except Exception as e:
+        outcome["error"] = e
+        if retry_label:
+            print(f"[재시도 실패] {f.name} ({retry_label}): {describe_exception(e)}")
+            _log.warning("자동 재전송 실패: %s: %s", f, describe_exception(e))
+            return None
         # 실사용 보고(2026-09-19): 파일 하나에서 예외(예: MCP 세션 TaskGroup 오류)가
         # 나면 여기서 try/except 없이 그대로 위로 전파돼 register_targets 전체가
         # 멈추고, 아직 처리 안 한 나머지 파일들은 시도조차 안 되고 있었다(37개 중 3번째
@@ -2015,6 +2508,7 @@ async def _register_one_file(sessions, f: Path, i: int, total: int, progress_cal
         return None
     finally:
         _STORED_COUNTER.reset(counter_token)
+        _RETRY_LABEL.reset(label_token)
     _unit_progress(1, 1, "완료", stored=counter["stored"])  # 세부 진행률을 못 받는 포맷(.doc/.txt 등)도 파일 완료 시 확실히 갱신
     return None
 
@@ -2045,38 +2539,40 @@ async def main(
     if not PROCESS_IMAGES:
         print("이미지 처리: config.json의 process_images=n 설정으로 꺼져 있음 (텍스트만 등록)")
     else:
-        if not OCR_LIB_AVAILABLE:
+        ocr_by_tesseract = image_model_settings(vision_models.ROLE_OCR).provider == "tesseract"
+        if not OCR_LIB_AVAILABLE and ocr_by_tesseract:
             print("참고: pytesseract/Pillow가 없어 OCR 없이 이미지만 저장합니다. (pip install pytesseract pillow)")
-        elif not OCR_AVAILABLE:
+        elif not OCR_AVAILABLE and ocr_by_tesseract:
             print(
                 "참고: Tesseract 엔진을 찾을 수 없어 OCR 없이 진행합니다. "
                 f"PATH에 없으면 config.json의 tesseract_cmd에 실제 설치 경로를 지정하세요. "
                 f"(설정값: {CONFIG['tesseract_cmd']!r})"
             )
 
-        ollama_base = OLLAMA_URL.rsplit("/api/", 1)[0]
+        # 4.3.0: 설정된 이미지 처리 모델(글자 읽기 / 그림 설명)과 연결·설치 상태를 로그에 남긴다
+        _IMAGE_MODEL_NOTICES.clear()
         try:
-            requests.get(f"{ollama_base}/api/tags", timeout=2)
-            print(f"이미지 캡션: Ollama 연결됨 (모델: {VISION_MODEL})")
-        except requests.exceptions.ConnectionError:
-            print("참고: Ollama가 실행 중이 아니라 이미지 캡션 없이 진행합니다. (ollama serve 로 실행하세요)")
+            for line in image_model_report_lines():
+                print(line)
+        except Exception as e:  # 상태 확인 실패가 등록 자체를 막지 않게
+            print(f"참고: 이미지 처리 모델 상태를 확인하지 못했습니다({type(e).__name__})")
 
     if not SOFFICE_CMD:
         print("참고: LibreOffice가 없어 구버전 .ppt(및 antiword 없을 때 .doc)는 건너뜁니다.")
 
+    outcomes: list[dict] = []
     async with AsyncExitStack() as stack:
-        sessions = []
-        for tool, url in store_targets:
-            # mcp 버전에 따라 (read, write) 또는 (read, write, get_session_id)를 yield하므로
-            # 앞의 두 값만 안전하게 꺼내 쓴다.
-            mcp_streams = await stack.enter_async_context(streamablehttp_client(url))
-            read, write = mcp_streams[0], mcp_streams[1]
-            session = await stack.enter_async_context(ClientSession(read, write))
-            await session.initialize()
-            sessions.append((session, tool))
+        # mcp 버전에 따라 (read, write) 또는 (read, write, get_session_id)를 yield하므로 앞의 두 값만 쓴다
+        sessions = await _open_store_sessions(stack, store_targets)
         stopped = await register_targets(
             sessions, targets, progress_callback=progress_callback, stop_event=stop_event, doc_meta=doc_meta,
+            outcomes=outcomes,
         )
+    # 4.3.0: 실패 파일 자동 재전송(아무것도 저장되지 않은 저장소에만, 최대 2회). 중지했으면 하지 않는다.
+    if not stopped and any(classify_outcome(o)[0] != OK_RESULT for o in outcomes):
+        stopped, retried_ok, final_fail = await auto_retry_failed(outcomes, store_targets, doc_meta, stop_event)
+        if retried_ok or final_fail:
+            print(f"[안내] 자동 재전송 결과: 재시도로 성공 {retried_ok}개 · 최종 실패 {final_fail}개")
 
     print("작업을 중지했습니다." if stopped else "모든 작업 완료.")
     print(f"추출된 이미지는 여기 저장됨: {IMAGES_DIR}")

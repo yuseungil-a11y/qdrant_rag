@@ -110,10 +110,10 @@ class GuiHelpTest(unittest.TestCase):
 
     def test_title_and_menu(self):
         self.assertEqual(self.root.title(), f"유티정보 AI Vector 등록 프로그램 v{gui.APP_VERSION}")
-        self.assertEqual(gui.APP_VERSION, "4.2.0")
+        self.assertEqual(gui.APP_VERSION, "4.3.0")
         labels = self._menu_labels()
         for label in ("프로그램 사용 방법", "프로그램 소개", "프로그램 이력",
-                      "VS Code의 Claude에 RAG 저장소 연결하기", "업데이트 확인/설치"):
+                      "VS Code의 Claude에 RAG 저장소 연결하기", "이미지 처리 모델 연결 방법", "업데이트 확인/설치"):
             self.assertIn(label, labels)
 
     def test_manual_names_match_screen(self):
@@ -140,6 +140,79 @@ class GuiHelpTest(unittest.TestCase):
         self.assertNotIn("그림 파일을 찾지 못했습니다", body)
         self.assertGreaterEqual(len(win._help_photos), 5)
         self.assertNotIn(FAKE_SECRET, body)
+
+    # --- 4.3.0 이미지 처리 모델 ---
+    def test_model_guide_opens_with_pictures_and_links(self):
+        self.app._show_model_connect_guide()
+        self.root.update_idletasks()
+        win = self._toplevels()[0]
+        self.assertIn("이미지 처리 모델 연결 방법", win.title())
+        body = "\n".join(_texts(win))
+        self.assertNotIn("그림 파일을 찾지 못했습니다", body)
+        self.assertGreaterEqual(len(win._help_photos), 3)
+        for word in ("Tesseract", "Ollama", "LM Studio", "Jan", "llama.cpp", "https://ollama.com/download",
+                     "https://lmstudio.ai/download", "https://jan.ai/download",
+                     "https://github.com/ggml-org/llama.cpp/releases", "ollama pull moondream", "PC 사양 안내",
+                     "자주 나는 문제", "열기", "복사", "확인 필요"):
+            self.assertIn(word, body, word)
+
+    def test_settings_image_model_tab(self):
+        self.app.open_settings_dialog(initial_tab=3)
+        self.root.update_idletasks()
+        win = self.app.settings_window
+        nb = [w for w in _walk(win) if isinstance(w, gui.ttk.Notebook)][0]
+        self.assertEqual(nb.tab(nb.select(), "text"), "이미지 처리 모델")
+        w_ocr = self.app.image_model_widgets["ocr"]
+        w_cap = self.app.image_model_widgets["caption"]
+        # 기본값: 글자 읽기 = Tesseract, 그림 설명 = Ollama(moondream, localhost:11434)
+        self.assertEqual(w_ocr["provider_var"].get(), "Tesseract")
+        self.assertEqual(w_cap["provider_var"].get(), "Ollama")
+        self.assertEqual(w_cap["url_entry"].get(), "http://localhost:11434")
+        self.assertEqual(w_cap["model_var"].get(), "moondream")
+        # 프로그램을 바꾸면 그 프로그램의 기본 주소
+        for label, url in (("LM Studio", "http://localhost:1234/v1"), ("Jan", "http://127.0.0.1:1337/v1"),
+                           ("llama.cpp (llama-server)", "http://127.0.0.1:8080/v1")):
+            w_cap["provider_var"].set(label)
+            w_cap["provider_box"].event_generate("<<ComboboxSelected>>")
+            self.root.update_idletasks()
+            self.assertEqual(w_cap["url_entry"].get(), url)
+        # 잘못된 형식(계정정보): 연결 시험 안 함, 저장 막음
+        w_cap["url_entry"].delete(0, "end")
+        w_cap["url_entry"].insert(0, "http://u:p@10.0.0.5:1234/v1")
+        w_cap["test_btn"].invoke()
+        self.assertIn("계정", w_cap["status_label"].cget("text"))
+        # 외부 주소: 확인창(기본 '아니요') - 아니요면 저장 안 함, 예면 저장
+        w_cap["url_entry"].delete(0, "end")
+        w_cap["url_entry"].insert(0, "http://10.0.0.5:1234/v1")
+        w_cap["model_var"].set("vlm")
+        with mock.patch.object(gui.messagebox, "askyesno", return_value=False) as ask:
+            w_cap["save_btn"].invoke()
+            ask.assert_called_once()
+            self.assertEqual(ask.call_args.kwargs.get("default"), "no")
+            self.assertIn("10.0.0.5:1234", ask.call_args.args[1])
+            self.assertIn("암호화되지 않", ask.call_args.args[1])
+        self.assertNotEqual(register.CONFIG.get("caption_url"), "http://10.0.0.5:1234/v1")
+        with mock.patch.object(gui.messagebox, "askyesno", return_value=True):
+            w_cap["save_btn"].invoke()
+        self.assertEqual(register.CONFIG.get("caption_url"), "http://10.0.0.5:1234/v1")
+        # 이 PC 주소는 확인창 없이 저장
+        w_cap["url_entry"].delete(0, "end")
+        w_cap["url_entry"].insert(0, "http://localhost:1234/v1")
+        with mock.patch.object(gui.messagebox, "askyesno") as ask:
+            w_cap["save_btn"].invoke()
+            ask.assert_not_called()
+
+    def test_image_model_status_view(self):
+        st = gui.vision_models.ServerStatus("ollama", True, "llava", gui.vision_models.STATE_MISSING, ["moondream:latest"])
+        text, _c, hint, cmd = gui.App._image_model_status_view("ollama", st, "llava")
+        self.assertIn("실행 중", text)
+        self.assertIn("없음", text)
+        self.assertEqual(cmd, "ollama pull llava")
+        st = gui.vision_models.ServerStatus("jan", False, "m", gui.vision_models.STATE_UNKNOWN)
+        text, _c, hint, cmd = gui.App._image_model_status_view("jan", st, "m")
+        self.assertIn("꺼짐", text)
+        self.assertIn("Local API Server", hint)
+        self.assertEqual(cmd, "")
 
     def test_connect_help_masks_and_copies(self):
         self.app._show_connect_vscode_help()

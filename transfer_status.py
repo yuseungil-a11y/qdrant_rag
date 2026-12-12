@@ -54,7 +54,10 @@ _READ_LABELS = {"페이지", "슬라이드", "시트"}
 _CONVERT_LABELS = {"이미지"}
 _SEND_LABELS = {"저장", "이미지 저장", "업로드"}
 
-_DONE_RE = re.compile(r"^등록 완료(?:\([^)]*\))?: (?P<name>.+?) \((?P<detail>[^()]*)\)\s*$")
+_DONE_RE = re.compile(r"^등록 완료(?:\((?P<tag>[^)]*)\))?: (?P<name>.+?) \((?P<detail>[^()]*)\)\s*$")
+# 4.3.0 자동 재전송: "[재시도 1/2] ..." 진행 줄, "[안내] 자동 재전송 결과: 재시도로 성공 N개 · 최종 실패 M개"
+_RETRY_RE = re.compile(r"^\[재시도 (?P<r>\d+)/(?P<n>\d+)\]")
+_RETRY_RESULT_RE = re.compile(r"^\[안내\] 자동 재전송 결과: 재시도로 성공 (?P<ok>\d+)개 · 최종 실패 (?P<fail>\d+)개")
 _CHUNKS_RE = re.compile(r"텍스트 (\d+)청크")
 _IMAGES_RE = re.compile(r"이미지 (\d+)개")
 _FAILED_FILE_RE = re.compile(r"^\[오류\] (?P<name>.+?) 등록 실패, 건너뛰고")
@@ -127,6 +130,8 @@ class TransferTracker:
         self._extra_done: list[dict] = []        # 파일 번호 없이 끝난 항목(붙여넣은 텍스트 등)
         self.stop_requested = False              # 사용자가 [업로드 중지]를 눌렀음(실제 중지 여부는 stopped)
         self._omitted_not_started = 0            # 로그에서 이름을 생략한 "시작 안 함" 파일 수
+        self.retry_round: tuple[int, int] | None = None  # 4.3.0 자동 재전송 진행(회차, 전체)
+        self.retry_result: tuple[int, int] | None = None  # (재시도로 성공, 최종 실패)
 
     # --- 시작/끝 ---
     def begin(self, op: str, now: float, targets: str = "", title: str = ""):
@@ -223,7 +228,33 @@ class TransferTracker:
         if m:
             self._omitted_not_started += int(m.group(1))
             return True
+        m = _RETRY_RE.match(text)
+        if m:
+            self.retry_round = (int(m.group("r")), int(m.group("n")))
+            self.stage = 2
+            return True
+        m = _RETRY_RESULT_RE.match(text)
+        if m:
+            self.retry_result = (int(m.group("ok")), int(m.group("fail")))
+            return True
         m = _DONE_RE.match(text)
+        if m and "재시도" in (m.group("tag") or "") and "일부 실패" in (m.group("tag") or ""):
+            # 재전송했지만 일부 항목만 저장됨 - 성공으로 바꾸지 않는다(register도 최종 실패로 센다, QA M2)
+            return True
+        if m and "재시도" in (m.group("tag") or ""):
+            # 자동 재전송으로 성공: 실패로 표시했던 같은 이름 파일을 완료로 바꾸고 그 파일의 오류는 결과 원인에서 뺀다
+            for index in sorted(self.files):
+                f = self.files[index]
+                if f["name"] == m.group("name") and f["status"] == FILE_FAILED:
+                    detail = m.group("detail")
+                    chunks, images = _CHUNKS_RE.search(detail), _IMAGES_RE.search(detail)
+                    f.update(status=FILE_DONE, chunks=int(chunks.group(1)) if chunks else 0,
+                             images=int(images.group(1)) if images else 0, retried=True)
+                    f.pop("stored", None)
+                    err = f.pop("error", None)
+                    if err in self.errors:
+                        self.errors.remove(err)
+                    return True
         if m:
             detail = m.group("detail")
             chunks = _CHUNKS_RE.search(detail)
@@ -245,6 +276,7 @@ class TransferTracker:
             entry = self._take_by_name(m.group("name"))
             if entry is not None:
                 entry["status"] = FILE_FAILED
+                entry["error"] = text
             self.errors.append(text)
             return True
         m = _SKIPPED_RE.match(text)
@@ -315,6 +347,9 @@ class TransferTracker:
             return f"중지하는 중…{where} 보낸 요청의 응답을 기다린 뒤 멈춥니다"
         if self.op not in UPLOAD_OPS:
             return f"{self.title or '요청'} - 서버 응답을 기다리는 중"
+        if self.retry_round and self.op == OP_UPLOAD:
+            r, n = self.retry_round
+            return f"재시도 {r}/{n} · 실패한 파일을 다시 보내는 중"
         if not self.current_index:
             return "저장소에 연결하는 중..." if self.op == OP_UPLOAD else "위키에 연결하는 중..."
         f = self.files.get(self.current_index, {})
@@ -359,6 +394,8 @@ class TransferTracker:
             "stop_requested": self.stop_requested,
             "chunks": chunks, "images": images, "stored": stored, "elapsed": max(now - self.started_at, 0.0),
             "cause": cause, "action": action,
+            "retry_ok": (sum(1 for f in rows if f.get("retried")) if (self.retry_round or self.retry_result)
+                         else None),
         }
         return self.result
 
@@ -399,6 +436,8 @@ class TransferTracker:
                 parts.append(f"텍스트 청크 {r['chunks']}개")
                 if r["images"]:
                     parts.append(f"이미지 {r['images']}개")
+                if r.get("retry_ok") is not None:  # 4.3.0 자동 재전송을 했으면
+                    parts.append(f"재시도로 성공 {r['retry_ok']}개 · 최종 실패 {r['files_failed']}개")
             parts.append(f"소요 {elapsed}")
             text = " · ".join(parts)
         else:
