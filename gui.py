@@ -90,7 +90,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.4.1"
+APP_VERSION = "4.4.2"
 # 4.2.0: 사용자에게 보이는 프로그램 이름(창 제목·머리말·안내 창). 내부 식별자(exe 이름 utinfo_vdr, 설치 AppId,
 # 설정/로그 위치, 단일 실행 잠금 등)는 기존 설치·자동 업데이트 호환을 위해 바꾸지 않는다.
 APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
@@ -99,6 +99,7 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.4.2", "\"벡터저장소 텍스트 등록\" 카드의 본문 줄에 \"본문:\" 표시를 넣고, 위 메타정보가 텍스트 등록에도 적용된다는 안내 추가"),
     ("4.4.1", "추출할 이미지 크기 기준을 [설정...] > \"이미지 처리 모델\"에서 선택하거나 직접 입력해 바꿀 수 있게 함(기본값은 그대로 페이지의 1/3 이상)"),
     ("4.4.0", "문서 속 그림은 페이지(A4) 넓이의 1/3 이상으로 배치된 것만 추출·분석(그림 파일 직접 등록은 항상 처리, config.json의 image_min_page_percent로 조정), \"내 개인 저장소\" 창에 검색 탭(사업 코드 선택·본문 미리보기·복사·파일 위치) 추가, 설정의 이미지 처리 모델에서 모델 설치 여부를 바로 표시, 진행 화면의 저장소 아이콘 아래에 체크한 저장소 이름 표시"),
     ("4.3.2", "(macOS) 매직마우스·트랙패드 두 손가락 스크롤이 안 되던 문제 수정"),
@@ -792,6 +793,15 @@ class App:
 
         paste_frame = card("벡터저장소 텍스트 등록")
 
+        # 4.4.2: 메타정보 적용 범위 안내(창이 좁으면 줄바꿈). 작성날짜 기본값은 text_doc_context 참고.
+        self.paste_meta_note = tk.Label(
+            paste_frame, fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9), anchor="w", justify="left",
+            text="위 메타정보(사업명·프로젝트 코드·문서유형·태그 등)가 텍스트 등록에도 함께 적용됩니다. "
+                 "작성날짜를 비우면 파일 수정일 대신 등록한 날짜가 들어갑니다.")
+        self.paste_meta_note.pack(fill="x", pady=(0, px(4)))
+        self.paste_meta_note.bind(
+            "<Configure>", lambda e: e.widget.config(wraplength=max(e.width - 4, 200)))
+
         paste_title_frame = tk.Frame(paste_frame)
         paste_title_frame.pack(fill="x", pady=(0, 2))
         tk.Label(paste_title_frame, text="제목:").pack(side="left")
@@ -804,6 +814,7 @@ class App:
 
         paste_text_toolbar = tk.Frame(paste_frame)
         paste_text_toolbar.pack(fill="x", pady=(2, 0))
+        tk.Label(paste_text_toolbar, text="본문:").pack(side="left")
         tk.Button(
             paste_text_toolbar, text="붙여넣기",
             command=lambda: self._paste_from_clipboard(self.paste_text),
@@ -2012,8 +2023,9 @@ class App:
 
         put("그 밖의 기능\n", "h2")
         for title, body in (
-            ("벡터저장소 텍스트 등록", "파일 없이 글을 바로 등록합니다. '제목:'을 적고(또는 [붙여넣기]) 아래 칸에 글을 "
-             "붙여넣은 뒤 [텍스트 등록]. 1단계의 저장소·메타정보가 그대로 적용됩니다."),
+            ("벡터저장소 텍스트 등록", "파일 없이 글을 바로 등록합니다. '제목:'을 적고(또는 오른쪽 [붙여넣기]), '본문:' 칸에 "
+             "글을 붙여넣은 뒤(본문 줄의 [붙여넣기]) [텍스트 등록]. 1단계의 저장소·메타정보(사업명·프로젝트 코드·문서유형·"
+             "태그 등)가 함께 적용되며, 작성날짜를 비우면 파일 수정일 대신 등록한 날짜가 들어갑니다."),
             ("내 개인 저장소 보기", "[내 저장소 목록 보기...]를 누르면 내 저장소에 등록된 파일과 청크·이미지 수를 "
              "보여 줍니다."),
             ("벡터저장소 파일 단위삭제(되돌릴 수 없음)", "[파일 선택...]으로 등록했던 파일을 고르고 [삭제]. 1단계 "
