@@ -42,6 +42,7 @@ import connection_checks
 import mcp_config_helper
 import register
 import self_update
+import my_storage
 import transfer_status
 import ui_theme
 import vision_models
@@ -89,7 +90,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.3.2"
+APP_VERSION = "4.4.0"
 # 4.2.0: 사용자에게 보이는 프로그램 이름(창 제목·머리말·안내 창). 내부 식별자(exe 이름 utinfo_vdr, 설치 AppId,
 # 설정/로그 위치, 단일 실행 잠금 등)는 기존 설치·자동 업데이트 호환을 위해 바꾸지 않는다.
 APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
@@ -98,6 +99,7 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.4.0", "문서 속 그림은 페이지(A4) 넓이의 1/3 이상으로 배치된 것만 추출·분석(그림 파일 직접 등록은 항상 처리, config.json의 image_min_page_percent로 조정), \"내 개인 저장소\" 창에 검색 탭(사업 코드 선택·본문 미리보기·복사·파일 위치) 추가, 설정의 이미지 처리 모델에서 모델 설치 여부를 바로 표시, 진행 화면의 저장소 아이콘 아래에 체크한 저장소 이름 표시"),
     ("4.3.2", "(macOS) 매직마우스·트랙패드 두 손가락 스크롤이 안 되던 문제 수정"),
     ("4.3.1", "(macOS) 한글 입력 상태에서 Cmd+C/V/X/A가 안 되던 문제와 파란 단추 글씨가 안 보이던 문제 수정"),
     ("4.3.0", "이미지 처리 모델 선택 확대 - 글자 읽기(OCR)·그림 설명 각각 Tesseract/Ollama/LM Studio/Jan/llama.cpp 중 선택(기본값은 이전과 같음: 글자 읽기 Tesseract, 그림 설명 Ollama), 설정 > \"이미지 처리 모델\"에서 프로그램·서버 주소·모델 선택, 연결 시험, 실행·설치 상태와 받는 방법 안내, 업로드 시작 때 진행 로그에 사용 모델·상태 표시, 도움말 > \"이미지 처리 모델 연결 방법\" 안내 추가. 이 PC가 아닌 서버 주소(사내·인터넷)도 쓸 수 있으며, 저장할 때 확인창을 띄우고 설정 화면·진행 로그에 \"(외부 전송)\"으로 표시. 창 세로 길이를 작업 영역(작업 표시줄 제외)만큼 길게, 창 크기 조절·위/아래 경계 손잡이(●●●) 추가, 창 크기·위치·경계 위치를 다음 실행에 복원. 설정 창(Qdrant 저장소·위키·MCP 연동)과 메인 위키 카드에 연결 확인(확인 중… / ✓ 연결 정상 / ✗ 연결 실패: 원인 / 미설정) 표시, 위키 사이트 주소를 https:// 형식으로 표시, 키가 비어 있는 저장소는 \"미설정\"(회색)으로 표시, MCP 설정의 긴 항목 이름이 잘리던 문제 수정. 업로드 후 아무것도 저장되지 않은 실패 파일은 자동으로 최대 2번 다시 보냄(일부 저장·저장 여부 불확실·영구 오류는 중복 방지를 위해 안내만, 위키 제외). 위키 계정은 위키(문서등록) 탭 한 곳에서만 입력하고 Claude 데스크톱 MediaWiki 연결에도 함께 반영"),
@@ -437,6 +439,10 @@ class _CalendarPopup(tk.Toplevel):
 class App:
     # 툴팁("ⓘ" 버튼 팝업과 공유)에 쓰는 "이미지 처리" 안내 - 한 군데만 고치면 되게 상수로 뺌.
     _IMAGE_PROCESSING_HELP_TEXT = (
+        "처리하는 그림\n"
+        "  문서에 배치된 크기가 페이지(A4) 넓이의 1/3 이상인 그림만 추출합니다.\n"
+        "  그림 파일(.jpg/.png)을 직접 등록하면 크기와 상관없이 처리합니다.\n"
+        "  바꾸려면 config.json의 image_min_page_percent(0이면 제한 없음)\n\n"
         "OCR(이미지 속 글자 인식)\n"
         "  Tesseract 엔진 설치 필요(파이썬 패키지와 별도)\n"
         "  Windows: https://github.com/UB-Mannheim/tesseract/wiki 에서 설치\n"
@@ -1948,6 +1954,8 @@ class App:
             "(그래서 1단계를 먼저 합니다).\n",
             "③ 문서 속 그림 글자까지 등록하려면 등록 전에 '이미지 처리(추출/OCR/캡션)'를 켭니다(느려짐, ⓘ에 필요한 "
             "프로그램 안내).\n",
+            "④ 그림은 문서에 배치된 크기가 페이지(A4) 넓이의 1/3 이상인 것만 처리합니다(작은 그림·로고는 건너뛰고 "
+            "진행 상태 로그에 개수를 남김). 그림 파일을 직접 등록하면 항상 처리합니다.\n",
         ):
             put(line, "step")
 
@@ -2012,6 +2020,11 @@ class App:
              "[선택 항목 삭제]. 마찬가지로 체크박스는 하나만."),
             ("위키 문서 등록 / URL 목록으로 위키 등록", "파일을 '위키 문서 등록' 카드의 상자에 끌어다 놓거나 [파일 선택...]으로 사내 "
              "위키에 올립니다. URL 목록은 제목 한 줄·URL 한 줄을 번갈아 붙여넣고 [URL 위키에 업로드]."),
+            ("내 개인 저장소 검색", "같은 창의 [검색] 탭에서 검색어를 넣고 Enter(또는 [검색]). '사업 코드'를 고르면 그 "
+             "코드로 등록한 자료만 찾습니다(코드 없이 등록한 예전 문서는 빠짐). 결과는 관련도 순이며, 누르면 아래에 본문이 "
+             "보입니다. [복사]는 본문과 출처를 복사하고, [파일 위치]는 원본 파일이 이 PC에 있을 때만 켜지며 폴더에서 "
+             "선택해 보여줍니다(파일을 열지는 않음). 뜻이 비슷한 것을 찾는 검색이라 검색어가 그대로 없는 결과도 나올 수 "
+             "있습니다."),
             ("설정...", "저장소 주소(개인·공용·전략기획실), 위키 계정(위키(문서등록) 탭 한 곳에서만 입력 - 저장하면 Claude 데스크톱의 "
              "MediaWiki 연결에도 함께 반영되고, Claude 앱을 재시작해야 적용), Claude 데스크톱 MCP 연동, 이미지 처리 모델(글자 읽기·"
              "그림 설명 프로그램)을 바꿉니다. 이미지 처리 모델은 [도움말] > '이미지 처리 모델 연결 방법'을 보세요. "
@@ -2423,12 +2436,22 @@ class App:
         default_btn.grid(row=1, column=2, sticky="w", padx=(6, 0))
 
         model_label = tk.Label(frame, text="모델:", anchor="w")
-        model_label.grid(row=2, column=0, sticky="w", pady=2)
+        model_label.grid(row=2, column=0, sticky="nw", pady=2)
         model_var = tk.StringVar(value=saved.model)
-        model_box = ttk.Combobox(frame, textvariable=model_var, values=[], width=40)
-        model_box.grid(row=2, column=1, sticky="ew", pady=2)
+        model_cell = tk.Frame(frame)
+        model_cell.grid(row=2, column=1, sticky="ew", pady=2)
+        model_box = ttk.Combobox(model_cell, textvariable=model_var, values=[], width=30)
+        model_box.pack(side="top", fill="x")
+        _add_tooltip(model_box, "목록에는 이 프로그램에 설치된 모델만 나옵니다. 목록에 없는 이름을 직접 적어도 "
+                                "설치 여부를 바로 확인합니다.")
+        # 4.4.0: 고른 모델의 설치 여부(그림 설명 + Ollama면 번역 모델도)
+        mark_label = tk.Label(model_cell, text="", anchor="w", justify="left", font=(KOREAN_FONT, 9, "bold"),
+                              wraplength=360)
+        mark_label.pack(side="top", fill="x")
+        translate_label = tk.Label(model_cell, text="", anchor="w", justify="left", font=(KOREAN_FONT, 9, "bold"),
+                                   wraplength=360)
         refresh_btn = ui_theme.make_button(frame, "설치 목록 불러오기", None)
-        refresh_btn.grid(row=2, column=2, sticky="w", padx=(6, 0))
+        refresh_btn.grid(row=2, column=2, sticky="nw", padx=(6, 0))
 
         key_label = tk.Label(frame, text="API 키(선택):", anchor="w")
         key_label.grid(row=3, column=0, sticky="w", pady=2)
@@ -2453,6 +2476,10 @@ class App:
         hint_row = tk.Frame(frame)
         hint_row.grid(row=7, column=0, columnspan=3, sticky="w", pady=(2, 0))
         copy_btn = ui_theme.make_button(hint_row, "명령 복사", None)
+        install_label = tk.Label(frame, text="", anchor="w", fg=ui_theme.WARNING, justify="left", wraplength=600,
+                                 font=(KOREAN_FONT, 9))
+        install_row = tk.Frame(frame)
+        install_copy_btns = [ui_theme.make_button(install_row, "복사", None) for _ in range(2)]
         if role == vision_models.ROLE_OCR:
             tk.Label(frame, text="비전 모델을 고르면 실패할 때 Tesseract로 대신 읽습니다(진행 상태 로그에 표시). 한글 인식 "
                                  "품질은 모델마다 다르니 몇 개 문서로 먼저 시험해 보세요.",
@@ -2464,12 +2491,14 @@ class App:
                      fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9), anchor="w", justify="left",
                      wraplength=600).grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
-        state = {"provider": saved.provider, "busy": False}
+        state = {"provider": saved.provider, "busy": False, "mark_seq": 0, "mark_after": None}
         w = {
             "frame": frame, "provider_box": provider_box, "provider_var": provider_var, "url_entry": url_entry,
             "url_label": url_label, "model_box": model_box, "model_var": model_var, "key_entry": key_entry,
             "test_btn": test_btn, "save_btn": save_btn, "refresh_btn": refresh_btn, "default_btn": default_btn,
             "status_label": status_label, "hint_label": hint_label, "copy_btn": copy_btn, "state": state,
+            "mark_label": mark_label, "translate_label": translate_label, "install_label": install_label,
+            "install_copy_btns": install_copy_btns,
         }
         self.image_model_widgets[role] = w
 
@@ -2513,9 +2542,116 @@ class App:
             hint_label.config(text="")
             copy_btn.pack_forget()
             state["provider"] = provider
+            schedule_mark()
+
+        # ---- 4.4.0: 모델 설치 확인(바꾸면 바로, 입력 중에는 잠깐 기다렸다가) ----
+        _mark_colors = {vision_models.MARK_OK: ui_theme.SUCCESS, vision_models.MARK_MISSING: ui_theme.DANGER,
+                        vision_models.MARK_UNKNOWN: ui_theme.WARNING}
+
+        def show_install_help(items):
+            """items: [(모델, 설치 안내, 명령)] - 미설치 모델의 받는 방법."""
+            if not items:
+                install_label.grid_forget()
+                install_row.grid_forget()
+                return
+            install_label.config(text="\n".join(hint for _m, hint, _c in items))
+            install_label.grid(row=9, column=0, columnspan=3, sticky="w", pady=(4, 0))
+            commands = [(model, cmd) for model, _h, cmd in items if cmd]
+            for i, button in enumerate(install_copy_btns):
+                button.pack_forget()
+                if i < len(commands):
+                    model, cmd = commands[i]
+                    label = f"복사: {cmd}"
+                    button.config(text=label, command=lambda b=button, c=cmd, t=label:
+                                  self._copy_to_clipboard(b, c, t))
+                    button.pack(side="left", padx=(0, 6))
+            if commands:
+                install_row.grid(row=10, column=0, columnspan=3, sticky="w", pady=(2, 0))
+            else:
+                install_row.grid_forget()
+
+        def show_mark(label, mark, prefix=""):
+            text, kind = mark
+            label.config(text=prefix + text, fg=_mark_colors[kind])
+
+        def schedule_mark(delay: int = 600):
+            state["mark_seq"] += 1  # 진행 중인 확인 결과는 버린다
+            if state["mark_after"] is not None:
+                win.after_cancel(state["mark_after"])
+            state["mark_after"] = win.after(delay, check_mark)
+            mark_label.config(text="", fg=ui_theme.SUBTEXT)
+            translate_label.pack_forget()
+            show_install_help([])
+
+        def check_mark():
+            state["mark_after"] = None
+            if not frame.winfo_exists():
+                return
+            seq = state["mark_seq"]
+            provider = current_provider()
+            translate = register.TRANSLATE_MODEL if (
+                role == vision_models.ROLE_CAPTION and provider == "ollama" and register.TRANSLATE_CAPTION) else ""
+            if vision_models.is_server_provider(provider):
+                url = vision_models.normalize_base_url(provider, url_entry.get())
+                if not vision_models.validate_server_url(url)[0]:
+                    show_mark(mark_label, ("! 확인 실패 (서버 주소를 확인하세요)", vision_models.MARK_UNKNOWN))
+                    return
+                is_saved = provider == saved.provider and url == saved.url
+                # 저장하지 않은 외부 주소에는 자동으로 요청을 보내지 않는다([연결 시험]을 눌렀을 때만).
+                # 자동 확인에는 저장된 API 키만, 저장된 주소에만 쓴다. 입력 중인(저장 전) 키는 보내지 않는다.
+                if not is_saved and vision_models.is_external(url):
+                    show_mark(mark_label, ("저장 전 외부 주소는 자동 확인 안 함 - [연결 시험]을 누르세요",
+                                           vision_models.MARK_UNKNOWN))
+                    return
+                stored_key = saved.api_key if provider == saved.provider else ""
+                if key_entry.get() != stored_key:
+                    show_mark(mark_label, ("API 키를 바꿨습니다 - [저장]하거나 [연결 시험]을 누르면 확인합니다",
+                                           vision_models.MARK_UNKNOWN))
+                    return
+                model, api_key = model_var.get().strip(), stored_key if is_saved else ""
+                job = lambda: vision_models.check_status(provider, url, model, api_key)  # noqa: E731
+            else:
+                model, job = "", register.tesseract_status
+            mark_label.config(text="확인 중…", fg=ui_theme.SUBTEXT)
+            self._run_in_worker(win, job, lambda result: apply_mark(seq, provider, model, translate, result))
+
+        def apply_mark(seq, provider, model, translate, result):
+            if seq != state["mark_seq"] or not frame.winfo_exists():
+                return  # 그 사이 설정을 바꿨거나 창이 닫힘
+            if isinstance(result, BaseException):
+                show_mark(mark_label, (f"! 확인 실패 ({type(result).__name__})", vision_models.MARK_UNKNOWN))
+                return
+            if not vision_models.is_server_provider(provider):
+                ok, text = result
+                show_mark(mark_label, ("✓ 설치됨", vision_models.MARK_OK) if ok
+                          else (f"✗ 미설치 ({text[:80]})", vision_models.MARK_MISSING))
+                show_install_help([] if ok else [("tesseract", "Tesseract 설치: "
+                                                  + vision_models.PROVIDERS[provider].download_url, "")])
+                return
+            apply_models(result)
+            show_mark(mark_label, vision_models.install_mark(result, model))
+            missing = [model] if vision_models.install_mark(result, model)[1] == vision_models.MARK_MISSING \
+                and model else []
+            if translate:
+                mark = vision_models.install_mark(result, translate)
+                show_mark(translate_label, mark, f"번역 모델 {translate}: ")
+                translate_label.pack(side="top", fill="x")
+                if mark[1] == vision_models.MARK_MISSING and translate not in missing:
+                    missing.append(translate)
+            show_install_help([(m, vision_models.install_hint(provider, m, result.models),
+                                vision_models.model_pull_command(provider, m)) for m in missing])
+
+        def apply_models(result):
+            model_box.config(values=result.models)
+
+        model_var.trace_add("write", lambda *_: schedule_mark())
+        url_entry.bind("<KeyRelease>", lambda e: schedule_mark(900))
+        key_entry.bind("<KeyRelease>", lambda e: schedule_mark(900))
+        model_box.bind("<<ComboboxSelected>>", lambda e: schedule_mark(0))
 
         provider_box.bind("<<ComboboxSelected>>", lambda e: show_fields(current_provider()))
-        default_btn.config(command=lambda: set_entry(url_entry, vision_models.default_url(current_provider())))
+        default_btn.config(command=lambda: (set_entry(url_entry, vision_models.default_url(current_provider())),
+                                            schedule_mark(0)))
         show_fields(saved.provider, initial=True)
 
         def run_check(fill_models: bool):
@@ -2589,6 +2725,7 @@ class App:
                 vision_models.is_server_provider(provider) else ""
             saved.model = model_var.get().strip()
             saved.api_key = key_entry.get() if provider not in ("ollama", "tesseract") else ""
+            schedule_mark(0)
             self._log_config_saved(f"이미지 처리 모델({vision_models.ROLE_LABELS[role]}: "
                                    f"{vision_models.provider_label(provider)}"
                                    + (f" / {saved.model}" if saved.model else "") + ")", ok)
@@ -2754,6 +2891,12 @@ class App:
             "⑦ 파일을 등록하면 '진행 · 결과'의 진행 상태 로그 맨 앞에 쓰는 모델과 상태가 나옵니다.\n",
         ):
             put(line, "step")
+
+        put("모델 설치 확인\n", "h2")
+        put("설정 화면에서 프로그램이나 모델을 바꾸면(직접 입력 포함) 모델 칸 아래에 '✓ 설치됨' / '✗ 미설치' / "
+            "'! 확인 실패'(프로그램이 꺼져 있음 등)가 바로 표시됩니다. Ollama 그림 설명은 번역 모델도 함께 확인합니다. "
+            "미설치면 받는 방법(Ollama는 ollama pull 명령과 [복사])이 나옵니다. 모델을 자동으로 내려받지는 않습니다. "
+            "저장하지 않은 외부 주소는 [연결 시험]을 눌러야 확인합니다.\n")
 
         put("설정 화면에서 고르고 시험하기\n", "h2")
         picture("model_02_settings.png")
@@ -3442,6 +3585,12 @@ class App:
         "분류 조회 중": (transfer_status.OP_LIST, "위키 분류 조회", "down", ui_theme.SUCCESS),
     }
 
+    # 흐름 그림의 저장소 아이콘 아래에 쓰는 이름(개인·공용·전략기획실 체크박스 순서)
+    _STORE_DISPLAY_NAMES = ("개인 저장소", "공용 저장소", "전략기획실 자료저장소")
+
+    def _checked_store_names(self) -> list[str]:
+        return [name for flag, name in zip(self.current_store_flags(), self._STORE_DISPLAY_NAMES) if flag]
+
     def _transfer_target_text(self, op: str, title: str) -> str:
         """흐름 그림 오른쪽에 쓸 대상 이름(주소·키 없이 이름만)."""
         if op == transfer_status.OP_WIKI or "위키" in title:
@@ -3457,9 +3606,13 @@ class App:
         if spec is None:
             return
         op, title, direction, color = spec
-        self._transfer_begin(op, title, direction, color, self._transfer_target_text(op, title))
+        target = self._transfer_target_text(op, title)
+        # 벡터 저장소 등록은 체크된 저장소 이름을 아이콘 아래에 모두 적는다
+        lines = self._checked_store_names() if op == transfer_status.OP_UPLOAD and target != "위키" else []
+        self._transfer_begin(op, title, direction, color, target, lines)
 
-    def _transfer_begin(self, op: str, title: str, direction: str, color: str, target: str) -> int:
+    def _transfer_begin(self, op: str, title: str, direction: str, color: str, target: str,
+                        target_lines: list[str] | None = None) -> int:
         self._transfer_token += 1
         self._transfer_finish_pending = False
         self.transfer.begin(op, time.time(), targets=target, title=title)
@@ -3473,7 +3626,8 @@ class App:
         self.transfer_file_tree.delete(*self.transfer_file_tree.get_children())
         self.transfer_view.set_state(
             active=True, stages=list(self.transfer.stages), stage=self.transfer.current_stage_index(),
-            target=target, direction=direction, color=color, caption=self.transfer.caption(), result=None,
+            target=target, target_lines=target_lines or [], direction=direction, color=color,
+            caption=self.transfer.caption(), result=None,
         )
         self._transfer_refresh_counts()
         return self._transfer_token
@@ -4099,12 +4253,23 @@ class App:
 
         win = tk.Toplevel(self.root)
         win.title("내 개인 저장소")
-        win.geometry("640x420")
+        w = min(ui_theme.px(760), win.winfo_screenwidth() - 60)
+        h = min(ui_theme.px(580), win.winfo_screenheight() - 130)
+        win.geometry(f"{w}x{h}")
+        win.minsize(min(ui_theme.px(520), w), min(ui_theme.px(420), h))
+
+        notebook = ttk.Notebook(win)
+        notebook.pack(fill="both", expand=True, padx=6, pady=6)
+        search_tab, list_tab = tk.Frame(notebook), tk.Frame(notebook)
+        notebook.add(search_tab, text="검색")
+        notebook.add(list_tab, text="파일 목록")
+        self.my_storage_widgets = self._build_my_storage_search(search_tab, win)
+        self.my_storage_widgets["notebook"] = notebook
 
         status_var = tk.StringVar(value="불러오는 중...")
-        tk.Label(win, textvariable=status_var, fg="#555555").pack(anchor="w", padx=10, pady=(8, 0))
+        tk.Label(list_tab, textvariable=status_var, fg="#555555").pack(anchor="w", padx=10, pady=(8, 0))
 
-        tree_row = tk.Frame(win)
+        tree_row = tk.Frame(list_tab)
         tree_row.pack(fill="both", expand=True, padx=10, pady=8)
         tree_scroll = tk.Scrollbar(tree_row, orient="vertical")
         tree_scroll.pack(side="right", fill="y")
@@ -4162,6 +4327,168 @@ class App:
             self.root.after(0, apply)
 
         threading.Thread(target=fetch, daemon=True).start()
+
+    def _build_my_storage_search(self, tab, win) -> dict:
+        """4.4.0 "내 개인 저장소" > 검색 탭. 통신은 작업 스레드(_run_in_worker), 위젯은 메인 스레드.
+        늦게 도착한 이전 검색 결과는 순번(seq)으로 버린다."""
+        state = {"seq": 0, "entries": [], "path": None}
+
+        query_row = tk.Frame(tab)
+        query_row.pack(fill="x", padx=10, pady=(8, 2))
+        tk.Label(query_row, text="검색어").pack(side="left")
+        search_btn = ui_theme.make_button(query_row, "검색", None, kind="primary")
+        search_btn.pack(side="right")
+        query_entry = tk.Entry(query_row)
+        query_entry.pack(side="left", fill="x", expand=True, padx=8)
+
+        code_row = tk.Frame(tab)
+        code_row.pack(fill="x", padx=10, pady=2)
+        tk.Label(code_row, text="사업 코드").pack(side="left")
+        code_var = tk.StringVar(value=my_storage.ALL_PROJECTS)
+        code_box = ttk.Combobox(code_row, textvariable=code_var, values=[my_storage.ALL_PROJECTS],
+                                state="readonly", width=24)
+        code_box.pack(side="left", padx=8)
+        code_hint = tk.Label(tab, text="사업 코드를 고르면 코드 없이 등록한 예전 문서는 결과에서 빠집니다",
+                             fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 8), anchor="w", justify="left")
+        code_hint.pack(fill="x", padx=10)
+        code_hint.bind("<Configure>", lambda e: code_hint.config(wraplength=max(e.width - 4, 200)))
+
+        status_var = tk.StringVar(value="검색어를 입력하고 Enter 또는 [검색]을 누르세요")
+        status_label = tk.Label(tab, textvariable=status_var, fg=ui_theme.SUBTEXT, anchor="w", justify="left")
+        status_label.pack(fill="x", padx=10, pady=(2, 0))
+        status_label.bind("<Configure>", lambda e: status_label.config(wraplength=max(e.width - 4, 200)))
+
+        paned = tk.PanedWindow(tab, orient="vertical", sashwidth=6, bd=0)
+
+        # 아래 단추 줄을 먼저 붙여 창을 줄여도 잘리지 않게 한다
+        btn_row = tk.Frame(tab)
+        btn_row.pack(side="bottom", fill="x", padx=10, pady=(2, 8))
+        reveal_btn = ui_theme.make_button(btn_row, "파일 위치", None)
+        reveal_btn.pack(side="right")
+        copy_btn = ui_theme.make_button(btn_row, "복사", None)
+        copy_btn.pack(side="right", padx=(0, 6))
+        reveal_btn.config(state="disabled")
+        copy_btn.config(state="disabled")
+        paned.pack(fill="both", expand=True, padx=10, pady=4)
+
+        result_frame = tk.Frame(paned)
+        columns = ("code", "date", "chunk")
+        tree = ttk.Treeview(result_frame, columns=columns, show="tree headings", height=8, selectmode="browse")
+        tree.heading("#0", text="파일")
+        tree.column("#0", width=ui_theme.px(300), minwidth=ui_theme.px(120), stretch=True)
+        for key, text, width in (("code", "사업 코드", 120), ("date", "날짜", 100), ("chunk", "청크", 90)):
+            tree.heading(key, text=text)
+            tree.column(key, width=ui_theme.px(width), anchor="center", stretch=False)
+        tree_scroll = tk.Scrollbar(result_frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=tree_scroll.set)
+        tree_scroll.pack(side="right", fill="y")
+        tree.pack(side="left", fill="both", expand=True)
+
+        preview_frame = tk.Frame(paned)
+        tk.Label(preview_frame, text="본문 미리보기", fg=ui_theme.SUBTEXT, anchor="w").pack(fill="x")
+        preview = tk.Text(preview_frame, wrap="word", height=8, font=(KOREAN_FONT, 10))
+        preview_scroll = tk.Scrollbar(preview_frame, orient="vertical", command=preview.yview)
+        preview.configure(yscrollcommand=preview_scroll.set, state="disabled")
+        preview_scroll.pack(side="right", fill="y")
+        preview.pack(side="left", fill="both", expand=True)
+
+        paned.add(result_frame, minsize=ui_theme.px(90), stretch="always")
+        paned.add(preview_frame, minsize=ui_theme.px(80), stretch="always")
+
+        def show_preview(text: str):
+            preview.config(state="normal")
+            preview.delete("1.0", "end")
+            preview.insert("1.0", text)
+            preview.config(state="disabled")
+
+        def selected_entry():
+            selection = tree.selection()
+            if not selection:
+                return None
+            index = tree.index(selection[0])
+            return state["entries"][index] if index < len(state["entries"]) else None
+
+        def on_select(_event=None):
+            entry = selected_entry()
+            state["path"] = None
+            if entry is None:
+                show_preview("")
+                copy_btn.config(state="disabled")
+                reveal_btn.config(state="disabled")
+                return
+            show_preview(my_storage.preview_text(entry))
+            copy_btn.config(state="normal")
+            state["path"] = my_storage.safe_local_source(entry["metadata"].get("source"))
+            reveal_btn.config(state="normal" if state["path"] else "disabled")
+
+        def set_status(text: str, color: str = ui_theme.SUBTEXT):
+            status_var.set(text)
+            status_label.config(fg=color)
+
+        def search(_event=None):
+            query = query_entry.get().strip()
+            if not query:
+                set_status("검색어를 입력하세요", ui_theme.WARNING)
+                return "break"
+            code = code_var.get()
+            code = None if code == my_storage.ALL_PROJECTS else code
+            state["seq"] += 1
+            seq = state["seq"]
+            state["entries"] = []
+            tree.delete(*tree.get_children())
+            on_select()
+            set_status("검색 중…")
+            self._run_in_worker(win, lambda: asyncio.run(register.search_my_storage(query, code)),
+                                lambda result: show_results(seq, code, result))
+            return "break"
+
+        def show_results(seq: int, code: str | None, result):
+            if seq != state["seq"] or not tree.winfo_exists():
+                return  # 그 사이 새 검색을 했거나 창이 닫힘
+            if isinstance(result, BaseException):
+                reason = register.mask_secrets(register.describe_exception(result))
+                set_status(f"검색 실패: {_shorten_text(reason, 200)}", ui_theme.DANGER)
+                return
+            state["entries"] = list(result)
+            for entry in state["entries"]:
+                name, code_text, date, chunk = my_storage.result_row(entry.get("metadata") or {})
+                tree.insert("", "end", text=name, values=(code_text, date, chunk))
+            if not state["entries"]:
+                hint = "다른 검색어를 쓰거나 사업 코드를 '전체'로 바꿔 보세요" if code else "다른 검색어를 써 보세요"
+                set_status(f"검색 결과가 없습니다. {hint}.", ui_theme.WARNING)
+                return
+            set_status(f"{len(state['entries'])}건 (관련도 순)")
+            first = tree.get_children()[0]
+            tree.selection_set(first)
+            tree.focus(first)
+            on_select()
+
+        def copy():
+            entry = selected_entry()
+            if entry is not None:
+                self._copy_to_clipboard(copy_btn, my_storage.copy_text(entry), "복사")
+
+        def reveal():
+            path = state["path"]
+            if path and not my_storage.reveal_file(path):
+                set_status("파일 위치를 열지 못했습니다(파일이 옮겨졌거나 지워졌을 수 있습니다)", ui_theme.WARNING)
+
+        def codes_loaded(result):
+            if not code_box.winfo_exists() or isinstance(result, BaseException):
+                return  # 실패하면 "전체"만 남는다
+            code_box.config(values=[my_storage.ALL_PROJECTS, *result])
+
+        search_btn.config(command=search)
+        copy_btn.config(command=copy)
+        reveal_btn.config(command=reveal)
+        query_entry.bind("<Return>", search)
+        query_entry.bind("<KP_Enter>", search)
+        tree.bind("<<TreeviewSelect>>", on_select)
+        self._run_in_worker(win, lambda: asyncio.run(register.list_my_project_codes()), codes_loaded)
+        query_entry.focus_set()
+        return {"window": win, "query": query_entry, "code_var": code_var, "code_box": code_box, "tree": tree,
+                "preview": preview, "status_var": status_var, "search_btn": search_btn, "copy_btn": copy_btn,
+                "reveal_btn": reveal_btn, "search": search, "state": state}
 
     def open_self_service_key_dialog(self):
         """명시적 사용자 요청("qdrant 벡터 등록 프로그램에서 개인저장소 인증키를 발급하는

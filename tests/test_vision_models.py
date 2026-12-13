@@ -516,7 +516,8 @@ class RegisterIntegrationTest(unittest.TestCase):
             with mock.patch.object(register, "tesseract_status", return_value=(True, "설치됨, 한국어 데이터 있음")):
                 lines = register.image_model_report_lines()
             self.assertEqual(lines[0], "글자 읽기: Tesseract - 설치됨, 한국어 데이터 있음")
-            self.assertEqual(lines[1], "그림 설명: Ollama (moondream) - 실행 중, 모델 설치됨")
+            self.assertEqual(lines[1], "그림 설명: Ollama (moondream) - 실행 중, 모델 설치됨 / 번역 모델 gemma3:4b 없음"
+                                       " (ollama pull gemma3:4b 로 받으세요)")
             register.CONFIG.update({"vision_model": "llava"})
             with mock.patch.object(register, "tesseract_status", return_value=(False, "설치 안 됨")):
                 lines = register.image_model_report_lines()

@@ -503,6 +503,49 @@ def check_status(provider_key: str, base_url: str, model: str, api_key: str = ""
 
 
 # ---------------------------------------------------------------
+# 4.4.0: 설정 화면의 "모델 설치 확인" 표시(check_status 결과를 그대로 해석)
+# ---------------------------------------------------------------
+MARK_OK = "ok"
+MARK_MISSING = "missing"
+MARK_UNKNOWN = "unknown"
+
+
+def install_mark(status: ServerStatus, model: str | None = None) -> tuple[str, str]:
+    """(표시 문구, 종류). model을 주면 같은 서버의 설치 목록에서 그 모델(예: Ollama 번역 모델)을 본다."""
+    if status.running is False:
+        return "! 확인 실패 (프로그램이 꺼져 있거나 주소·포트가 다름)", MARK_UNKNOWN
+    if status.model_state == STATE_UNKNOWN:
+        return "! 확인 실패" + (f" ({status.message[:80]})" if status.message else ""), MARK_UNKNOWN
+    if model is None:
+        state = status.model_state
+    else:
+        state = STATE_INSTALLED if model_in_list(status.provider, model, status.models) else STATE_MISSING
+    if state == STATE_INSTALLED:
+        return "✓ 설치됨", MARK_OK
+    if state == STATE_NOT_SELECTED:
+        return "모델을 고르세요", MARK_UNKNOWN
+    return "✗ 미설치", MARK_MISSING
+
+
+def other_tags(provider_key: str, model: str, names: list[str]) -> list[str]:
+    """Ollama에서 같은 모델의 다른 태그(gemma3를 골랐는데 gemma3:4b만 있는 경우 안내용)."""
+    if provider_key != "ollama" or not model:
+        return []
+    base = model.split(":", 1)[0]
+    return [n for n in names if n.split(":", 1)[0] == base and n != model]
+
+
+def install_hint(provider_key: str, model: str, names: list[str]) -> str:
+    """미설치일 때 받는 방법. 프로그램이 모델을 자동으로 받지는 않는다."""
+    cmd = model_pull_command(provider_key, model)
+    hint = f"{model}: " + (f"명령 프롬프트에서  {cmd}  를 실행해 받으세요." if cmd else PROVIDERS[provider_key].model_hint)
+    tags = other_tags(provider_key, model, names)
+    if tags:
+        hint += f" (설치된 태그: {', '.join(tags[:5])} - 태그까지 같아야 합니다)"
+    return hint
+
+
+# ---------------------------------------------------------------
 # 생성(이미지 -> 글)
 # ---------------------------------------------------------------
 OCR_PROMPT = (

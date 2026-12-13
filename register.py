@@ -167,6 +167,9 @@ DEFAULT_CONFIG = {
     "translate_model": "gemma3:4b",  # 캡션(영어)을 한글로 번역할 때 쓰는 일반 텍스트 LLM
     "tesseract_cmd": r"C:\Program Files\Tesseract-OCR\tesseract.exe",
     "process_images": "y",  # y: 이미지 추출/OCR/캡션 처리, n: 이미지는 건너뛰고 텍스트만 등록
+    # 4.4.0: 문서에 배치된(화면에 보이는) 넓이가 페이지(A4) 넓이의 이 비율(%) 이상인 이미지만 처리.
+    # 기본값은 1/3. 0이면 크기 제한 없음(4.3.x와 동일). 0~100 밖이거나 숫자가 아니면 기본값.
+    "image_min_page_percent": 100 / 3,
     "store_image_base64": "y",  # y: 이미지 파일 자체를 base64로 인코딩해 Qdrant metadata에 함께 저장
     "translate_caption": "y",  # y: 영어 캡션을 한글로도 번역해서 함께 저장, n: 영어 캡션만 저장(더 빠름)
     # 4.3.0: 이미지 처리 모델(vision_models.py). 기본값은 4.2.0과 같은 동작(그림 설명=Ollama, 글자 읽기=Tesseract).
@@ -436,6 +439,25 @@ def parse_yn(value, default: bool = True) -> bool:
 # 통째로 기본값에 덮어써진 사고의 재발 방지).
 CONFIG_READ_FAILED = False
 CONFIG_LAST_WRITE_ERROR = ""  # 마지막 write_config_file 실패 사유(성공이면 빈 문자열)
+
+
+DEFAULT_IMAGE_MIN_PAGE_PERCENT = DEFAULT_CONFIG["image_min_page_percent"]
+# 정확히 1/3인 이미지가 부동소수점·단위(EMU/HWPUNIT) 반올림 때문에 빠지지 않게 하는 여유(%포인트).
+# config에 33.33으로 적어도 정확히 1/3인 이미지는 포함된다.
+IMAGE_PERCENT_TOLERANCE = 0.01
+
+
+def parse_min_page_percent(value) -> float:
+    """config.json의 image_min_page_percent. 0~100의 숫자(문자열 숫자 허용)가 아니면 기본값(1/3)."""
+    if isinstance(value, bool) or value is None:
+        return DEFAULT_IMAGE_MIN_PAGE_PERCENT
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_IMAGE_MIN_PAGE_PERCENT
+    if not 0 <= number <= 100:  # nan/inf도 여기서 걸러짐
+        return DEFAULT_IMAGE_MIN_PAGE_PERCENT
+    return number
 
 
 def read_config_file() -> dict:
@@ -800,6 +822,7 @@ VISION_MODEL = CONFIG["vision_model"]
 TRANSLATE_MODEL = CONFIG["translate_model"]
 PROCESS_IMAGES = parse_yn(CONFIG["process_images"])
 STORE_IMAGE_BASE64 = parse_yn(CONFIG["store_image_base64"])
+IMAGE_MIN_PAGE_PERCENT = parse_min_page_percent(CONFIG.get("image_min_page_percent"))
 TRANSLATE_CAPTION = parse_yn(CONFIG["translate_caption"])
 
 # 1500 -> 1100: 실제 임베딩 모델(intfloat/multilingual-e5-large)의 토크나이저로 직접 측정한
@@ -1158,6 +1181,10 @@ def image_model_report_lines() -> list[str]:
     elif st.model_state == vision_models.STATE_MISSING:
         cmd = vision_models.model_pull_command(cap.provider, cap.model)
         line += " → 그림 설명이 비어 있을 수 있습니다" + (f" ({cmd} 로 받으세요)" if cmd else "")
+    if (cap.provider == "ollama" and TRANSLATE_CAPTION and st.running and st.model_state != vision_models.STATE_UNKNOWN
+            and not vision_models.model_in_list("ollama", TRANSLATE_MODEL, st.models)):
+        cmd = vision_models.model_pull_command("ollama", TRANSLATE_MODEL)
+        line += f" / 번역 모델 {TRANSLATE_MODEL} 없음" + (f" ({cmd} 로 받으세요)" if cmd else "")
     lines.append(line)
     return lines
 
@@ -1176,6 +1203,125 @@ def _report(progress_callback, unit_index: int, unit_total: int, unit_label: str
         progress_callback(unit_index, unit_total, unit_label)
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------
+# 4.4.0: 배치 크기 기준(큰 이미지만 처리). 픽셀 수가 아니라 문서에 배치된 넓이 / 페이지 넓이로 판정한다.
+# 넓이를 알아낼 수 없으면(ratio None) 버리지 않고 처리하고 로그에 남긴다.
+# ---------------------------------------------------------------
+_EMU_PER_PIXEL = 9525
+_EMU_PER_POINT = 12700
+_A4_EMU_AREA = (210 * 36000) * (297 * 36000)
+_A4_HWPUNIT = (59528, 84188)  # 210x297mm (1 HWPUNIT = 1/7200 inch)
+
+
+def image_size_rule_label(percent: float | None = None) -> str:
+    percent = IMAGE_MIN_PAGE_PERCENT if percent is None else percent
+    if percent <= 0:
+        return "크기 제한 없음"
+    if abs(percent - 100 / 3) <= IMAGE_PERCENT_TOLERANCE:
+        return "페이지(A4) 넓이의 1/3(33.33%) 이상"
+    return f"페이지(A4) 넓이의 {round(percent, 2):g}% 이상"
+
+
+class _ImageSizeFilter:
+    """파일 하나의 크기 기준 판정과 개수 집계."""
+
+    def __init__(self):
+        self.percent = IMAGE_MIN_PAGE_PERCENT
+        self.skipped = 0
+        self.unknown = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.percent > 0
+
+    def accept(self, ratio: float | None) -> bool:
+        """ratio: 배치 넓이 / 페이지 넓이(모르면 None). 처리 대상이면 True."""
+        if not self.enabled:
+            return True
+        if ratio is None:
+            self.unknown += 1
+            return True
+        if ratio * 100 + IMAGE_PERCENT_TOLERANCE >= self.percent:
+            return True
+        self.skipped += 1
+        return False
+
+    def report(self, file_name: str):
+        if self.skipped:
+            print(f"    {file_name}: 크기 기준 미달로 건너뛴 이미지 {self.skipped}개")
+        if self.unknown:
+            print(f"    [안내] {file_name}: 배치 크기를 알 수 없어 크기 기준 없이 처리 대상에 넣은 이미지 {self.unknown}개")
+
+
+def _pdf_image_invoked(page, img: tuple) -> bool:
+    """이 그림을 그리는 명령(/이름 Do)이 페이지(또는 그림을 담은 Form)의 콘텐츠에 있는지. 확인할 수 없으면 True."""
+    try:
+        name, referencer = img[7], img[9]
+        content = page.parent.xref_stream(referencer) if referencer else page.read_contents()
+        for token in re.findall(rb"/([^\s/\[\]<>()]+)\s+Do(?![A-Za-z])", content):
+            decoded = re.sub(rb"#([0-9A-Fa-f]{2})", lambda m: bytes([int(m.group(1), 16)]), token)
+            if decoded.decode("utf-8", "replace") == name:
+                return True
+        return False
+    except Exception:
+        return True
+
+
+def _pdf_image_ratios(page, images: list) -> dict[int, float | None]:
+    """페이지의 get_images() 항목별 xref -> 화면에 보이는 최대 배치 넓이 / 페이지 넓이.
+    0.0은 화면에 보이지 않음(그리는 명령이 없거나 페이지 밖), None은 알 수 없음(그리는데 배치를 못 잡음 포함)."""
+    try:
+        # get_image_info의 bbox는 회전 전 좌표(CropBox 왼쪽 위가 원점), page.rect는 회전 후 좌표다.
+        visible = page.rect * page.derotation_matrix
+        visible.normalize()
+        page_area = abs(visible.width * visible.height)
+        if not page_area:
+            return {img[0]: None for img in images}
+
+        def ratio_of(bbox) -> float:
+            x0, y0, x1, y1 = bbox
+            width = min(x1, visible.x1) - max(x0, visible.x0)
+            height = min(y1, visible.y1) - max(y0, visible.y0)
+            return max(width, 0) * max(height, 0) / page_area
+
+        # 1) 픽셀 크기로 대응(그림을 디코딩하지 않아 빠름). 같은 크기의 xref가 하나뿐이면 이것으로 확정
+        by_size: dict[tuple, float] = {}
+        for info in page.get_image_info():
+            key = (info.get("width"), info.get("height"))
+            by_size[key] = max(by_size.get(key, 0.0), ratio_of(info["bbox"]))
+        same_size: dict[tuple, set] = {}
+        for img in page.get_images(full=True):
+            same_size.setdefault((img[2], img[3]), set()).add(img[0])
+        def not_located(img) -> float | None:
+            return None if _pdf_image_invoked(page, img) else 0.0
+
+        result = {img[0]: by_size[(img[2], img[3])] if (img[2], img[3]) in by_size else not_located(img)
+                  for img in images}
+
+        # 2) 같은 크기의 그림이 여럿이고 그중 큰 배치가 있으면, 어느 그림인지 내용으로 가린다
+        threshold = IMAGE_MIN_PAGE_PERCENT - IMAGE_PERCENT_TOLERANCE
+        ambiguous = [img for img in images
+                     if len(same_size.get((img[2], img[3]), ())) > 1 and result[img[0]] is not None
+                     and result[img[0]] * 100 >= threshold]
+        if ambiguous:
+            by_xref: dict[int, float] = {}
+            for info in page.get_image_info(xrefs=True):
+                xref = info.get("xref") or 0
+                if xref:
+                    by_xref[xref] = max(by_xref.get(xref, 0.0), ratio_of(info["bbox"]))
+            for img in ambiguous:
+                xref = img[0]
+                if xref in by_xref:
+                    result[xref] = by_xref[xref]
+                else:  # 같은 내용의 그림이 다른 xref로 잡힌 경우
+                    ratios = [ratio_of(r) for r in page.get_image_rects(xref)]
+                    result[xref] = max(ratios) if ratios else not_located(img)
+        return result
+    except Exception as e:
+        _log.warning("PDF 이미지 배치 크기 확인 실패: %s", e)
+        return {img[0]: None for img in images}
 
 
 def save_and_analyze_image(image_bytes: bytes, ext: str, img_out_dir: Path, base_name: str,
@@ -1214,6 +1360,7 @@ def process_pdf(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
     full_text = []
     images_meta = []
     img_out_dir = IMAGES_DIR / path.stem
+    size_filter = _ImageSizeFilter()
 
     for page_num, page in enumerate(doc, start=1):
         full_text.append(page.get_text())
@@ -1226,6 +1373,11 @@ def process_pdf(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
         # 너무 작은 이미지는 제외하고, 면적(width*height) 기준 큰 순서로
         # 페이지당 MAX_IMAGES_PER_PAGE장만 골라 처리 (캡션 생성이 느려서 제한)
         candidates = [img for img in page.get_images(full=True) if img[2] >= MIN_IMAGE_SIDE and img[3] >= MIN_IMAGE_SIDE]
+        if size_filter.enabled and candidates:
+            ratios = _pdf_image_ratios(page, candidates)
+            # 비율 0은 이 페이지에 실제로 그려지지 않은 리소스라 "건너뜀" 개수에 넣지 않는다
+            candidates = [img for img in {img[0]: img for img in candidates}.values()
+                          if ratios[img[0]] != 0 and size_filter.accept(ratios[img[0]])]
         candidates.sort(key=lambda img: img[2] * img[3], reverse=True)
         top_images = candidates[:MAX_IMAGES_PER_PAGE]
 
@@ -1246,19 +1398,65 @@ def process_pdf(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
         _report(progress_callback, page_num, total_pages, "페이지")
 
     doc.close()
+    size_filter.report(path.name)
     return "\n".join(full_text), images_meta
 
 
 def iter_picture_shapes(shapes):
     """pptx 도형 목록을 순회하며 그림 도형만 뽑아낸다 (그룹 안에 중첩된 그림도 재귀적으로 포함)."""
+    for shape, _transform in _iter_pictures_with_transform(shapes):
+        yield shape
+
+
+def _iter_pictures_with_transform(shapes, transform=(1.0, 1.0, 0.0, 0.0)):
+    """(그림 도형, 슬라이드 좌표 변환 (sx, sy, tx, ty)). 그룹은 chOff/chExt -> off/ext 비율을 누적한다.
+    그룹 변환을 알 수 없으면 변환은 None."""
     for shape in shapes:
         if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
-            yield shape
+            yield shape, transform
         elif shape.shape_type == MSO_SHAPE_TYPE.GROUP:
-            yield from iter_picture_shapes(shape.shapes)
+            yield from _iter_pictures_with_transform(shape.shapes, _group_transform(shape, transform))
 
 
-def process_pptx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
+def _group_transform(group, parent):
+    if parent is None:
+        return None
+    try:
+        xfrm = group._element.grpSpPr.xfrm
+        sx = xfrm.ext.cx / xfrm.chExt.cx
+        sy = xfrm.ext.cy / xfrm.chExt.cy
+        tx = xfrm.off.x - xfrm.chOff.x * sx
+        ty = xfrm.off.y - xfrm.chOff.y * sy
+    except (AttributeError, TypeError, ZeroDivisionError):
+        return None
+    psx, psy, ptx, pty = parent
+    return (psx * sx, psy * sy, ptx + psx * tx, pty + psy * ty)
+
+
+def _pptx_picture_ratio(shape, transform, slide_width, slide_height) -> float | None:
+    """그림 도형이 슬라이드 안에서 차지하는 넓이 / 슬라이드 넓이. 알 수 없으면 None."""
+    try:
+        if transform is None or not slide_width or not slide_height:
+            return None
+        sx, sy, tx, ty = transform
+        left, top, width, height = shape.left, shape.top, shape.width, shape.height
+        if width is None or height is None:
+            return None
+        width, height = abs(width * sx), abs(height * sy)
+        if left is None or top is None:
+            return min(width * height / (slide_width * slide_height), 1.0)
+        cx = tx + shape.left * sx + width / 2
+        cy = ty + shape.top * sy + height / 2
+        if 45 <= (shape.rotation % 180) < 135:  # 90도 가까이 돌린 그림은 가로·세로가 바뀌어 보인다
+            width, height = height, width
+        visible_w = min(cx + width / 2, slide_width) - max(cx - width / 2, 0)
+        visible_h = min(cy + height / 2, slide_height) - max(cy - height / 2, 0)
+        return max(visible_w, 0) * max(visible_h, 0) / (slide_width * slide_height)
+    except Exception:
+        return None
+
+
+def process_pptx(path: Path, progress_callback=None, display_name: str | None = None) -> tuple[str, list[dict]]:
     """pptx에서 (본문 텍스트, 이미지 메타데이터 목록)을 함께 추출."""
     prs = Presentation(str(path))
     slides = list(prs.slides)
@@ -1266,6 +1464,7 @@ def process_pptx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
     slides_text = []
     images_meta = []
     img_out_dir = IMAGES_DIR / path.stem
+    size_filter = _ImageSizeFilter()
 
     for slide_num, slide in enumerate(slides, start=1):
         parts = []
@@ -1283,7 +1482,7 @@ def process_pptx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
             continue
 
         candidates = []
-        for shape in iter_picture_shapes(slide.shapes):
+        for shape, transform in _iter_pictures_with_transform(slide.shapes):
             try:
                 image = shape.image
                 w, h = image.size
@@ -1291,6 +1490,9 @@ def process_pptx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
                 print(f"    [이미지 읽기 실패] 슬라이드{slide_num}: {e}")
                 continue
             if w < MIN_IMAGE_SIDE or h < MIN_IMAGE_SIDE:
+                continue
+            if size_filter.enabled and not size_filter.accept(
+                    _pptx_picture_ratio(shape, transform, prs.slide_width, prs.slide_height)):
                 continue
             candidates.append((w * h, image.blob, image.ext))
         candidates.sort(key=lambda c: c[0], reverse=True)
@@ -1303,7 +1505,69 @@ def process_pptx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
 
         _report(progress_callback, slide_num, total_slides, "슬라이드")
 
+    size_filter.report(display_name or path.name)
     return "\n".join(slides_text), images_meta
+
+
+def _xlsx_cells_size_emu(ws, anchor) -> tuple[float, float] | None:
+    """두 셀 앵커(from~to)의 표시 크기(EMU) - 열 너비·행 높이로 계산(글꼴에 따른 오차가 있는 근삿값)."""
+    start, end = anchor._from, anchor.to
+    fmt = ws.sheet_format
+    default_width = fmt.defaultColWidth
+    default_col_px = default_width * 7 if default_width else (fmt.baseColWidth or 8) * 7 + 8
+    widths = {}
+    for dim in ws.column_dimensions.values():
+        if dim.min is None or dim.max is None:
+            continue
+        if dim.hidden:
+            px_width = 0
+        elif dim.width:
+            px_width = dim.width * 7
+        else:
+            continue
+        for col in range(dim.min, min(dim.max, end.col + 1) + 1):
+            widths[col - 1] = px_width
+
+    def row_points(index: int) -> float:
+        dim = ws.row_dimensions.get(index + 1)
+        if dim is not None and dim.hidden:
+            return 0
+        if dim is not None and dim.height is not None:
+            return dim.height
+        return fmt.defaultRowHeight or 15
+
+    if end.col - start.col > 20000 or end.row - start.row > 100000:
+        return None
+    width = sum(widths.get(c, default_col_px) * _EMU_PER_PIXEL for c in range(start.col, end.col))
+    height = sum(row_points(r) * _EMU_PER_POINT for r in range(start.row, end.row))
+    width += end.colOff - start.colOff
+    height += end.rowOff - start.rowOff
+    return max(width, 0), max(height, 0)
+
+
+def _xlsx_image_ratio(ws, img) -> float | None:
+    """시트 그림의 실제 표시 크기 / A4 넓이. 알 수 없으면 None."""
+    try:
+        anchor = img.anchor
+        size = None
+        ext = getattr(anchor, "ext", None)  # 한 셀/절대 위치 앵커
+        if ext is not None and ext.width and ext.height:
+            size = (ext.width, ext.height)
+        if size is None and hasattr(anchor, "to"):
+            # Excel이 저장한 파일은 그림 자체(xfrm)에 실제 표시 크기가 있다. 없으면 셀 크기로 계산
+            try:
+                xfrm_ext = anchor.pic.spPr.xfrm.ext
+                if xfrm_ext.width and xfrm_ext.height:
+                    size = (xfrm_ext.width, xfrm_ext.height)
+            except AttributeError:
+                pass
+            if size is None:
+                size = _xlsx_cells_size_emu(ws, anchor)
+        if size is None:
+            return None
+        return size[0] * size[1] / _A4_EMU_AREA
+    except Exception:
+        return None
 
 
 def process_xlsx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
@@ -1330,6 +1594,7 @@ def process_xlsx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
         _report(progress_callback, 1, 1, "시트")
         return text, images_meta
 
+    size_filter = _ImageSizeFilter()
     wb_full = openpyxl.load_workbook(str(path), data_only=True)
     try:
         total_sheets = len(wb_full.worksheets) or 1
@@ -1344,6 +1609,8 @@ def process_xlsx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
                     continue
                 if w < MIN_IMAGE_SIDE or h < MIN_IMAGE_SIDE:
                     continue
+                if size_filter.enabled and not size_filter.accept(_xlsx_image_ratio(ws, img)):
+                    continue
                 candidates.append((w * h, data))
             candidates.sort(key=lambda c: c[0], reverse=True)
             top_images = candidates[:MAX_IMAGES_PER_PAGE]
@@ -1357,6 +1624,7 @@ def process_xlsx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
     finally:
         wb_full.close()
 
+    size_filter.report(path.name)
     return text, images_meta
 
 
@@ -1392,6 +1660,78 @@ def read_hwpx(path: Path) -> str:
     return "\n".join(texts)
 
 
+def _xml_local(tag) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _hwpx_image_ratios(z: zipfile.ZipFile, names: list[str]) -> dict[str, float | None]:
+    """BinData 항목 이름 -> 그 그림을 쓰는 그림 객체의 최대 표시 넓이 / 그 구역의 용지 넓이.
+    그림 객체에서 쓰이지 않거나(채우기 배경 등) 크기를 모르면 None."""
+    ids: dict[str, str] = {}  # binaryItemIDRef -> BinData 항목 이름
+    for name in names:
+        ids[Path(name).stem] = name
+    try:
+        for elem in ET.fromstring(z.read("Contents/content.hpf")).iter():
+            href = (elem.get("href") or "").lstrip("./")
+            if _xml_local(elem.tag) == "item" and elem.get("id") and href in names:
+                ids[elem.get("id")] = href
+    except (KeyError, ET.ParseError):
+        pass
+
+    best: dict[str, float] = {}
+    unknown: set[str] = set()
+    for part in z.namelist():
+        if not re.match(r"Contents/(section|masterpage)\d+\.xml$", part):
+            continue
+        try:
+            root = ET.fromstring(z.read(part))
+        except ET.ParseError:
+            continue
+        page_w, page_h = _A4_HWPUNIT
+        for elem in root.iter():
+            if _xml_local(elem.tag) == "pagePr":
+                try:
+                    w, h = int(elem.get("width")), int(elem.get("height"))
+                    if w > 0 and h > 0:
+                        page_w, page_h = w, h
+                except (TypeError, ValueError):
+                    pass
+                break
+        for pic in root.iter():
+            if _xml_local(pic.tag) != "pic":
+                continue
+            refs = [e.get("binaryItemIDRef") for e in pic.iter() if e.get("binaryItemIDRef")]
+            sizes = {}
+            for child in pic:
+                local = _xml_local(child.tag)
+                if local in ("sz", "curSz"):
+                    try:
+                        w, h = int(child.get("width")), int(child.get("height"))
+                    except (TypeError, ValueError):
+                        continue
+                    if w > 0 and h > 0:
+                        sizes[local] = (w, h)
+            size = sizes.get("sz") or sizes.get("curSz")
+            for ref in refs:
+                name = ids.get(ref)
+                if name is None:
+                    continue
+                if size is None:
+                    unknown.add(name)
+                    continue
+                ratio = min(size[0] * size[1] / (page_w * page_h), 1.0)
+                best[name] = max(best.get(name, 0.0), ratio)
+
+    result: dict[str, float | None] = {}
+    for name in names:
+        ratio = best.get(name)
+        # 크기를 모르는 배치가 있으면, 아는 배치가 기준을 넘지 않는 한 "알 수 없음"으로 본다
+        if name in unknown and (ratio is None or ratio * 100 + IMAGE_PERCENT_TOLERANCE < IMAGE_MIN_PAGE_PERCENT):
+            ratio = None
+        result[name] = ratio
+    return result
+
+
 def process_hwpx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
     """hwpx에서 (본문 텍스트, 이미지 메타데이터 목록)을 함께 추출.
     hwpx는 워드처럼 흐르는 문서라 고정된 "페이지"가 없어, 이미지는 page=None으로
@@ -1404,8 +1744,16 @@ def process_hwpx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
 
     img_out_dir = IMAGES_DIR / path.stem
     candidates = []
+    size_filter = _ImageSizeFilter()
     with zipfile.ZipFile(path) as z:
         bindata_names = sorted(n for n in z.namelist() if n.startswith("BinData/") and not n.endswith("/"))
+        ratios = {}
+        if size_filter.enabled:
+            try:
+                ratios = _hwpx_image_ratios(z, bindata_names)
+            except Exception as e:  # 손상된 content.hpf/masterpage 등 - 크기 모름으로 보고 처리(중지 예외는 BaseException)
+                _log.warning("HWPX 그림 크기 확인 실패: %s: %s", path.name, e)
+                print(f"    [안내] {path.name}: 그림 배치 크기 정보를 읽지 못했습니다({type(e).__name__})")
         for name in bindata_names:
             data = z.read(name)
             try:
@@ -1413,6 +1761,8 @@ def process_hwpx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
             except Exception:
                 continue  # 폰트 등 이미지가 아닌 바이너리는 건너뜀
             if w < MIN_IMAGE_SIDE or h < MIN_IMAGE_SIDE:
+                continue
+            if size_filter.enabled and not size_filter.accept(ratios.get(name)):
                 continue
             ext = Path(name).suffix.lstrip(".").lower() or "png"
             candidates.append((w * h, data, ext))
@@ -1424,6 +1774,7 @@ def process_hwpx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
         images_meta.append(meta)
         _report(progress_callback, idx, len(selected) or 1, "이미지")
 
+    size_filter.report(path.name)
     return text, images_meta
 
 
@@ -1474,7 +1825,7 @@ def process_ppt(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
         _report(progress_callback, 1, 1, "슬라이드")
         return "", []
     try:
-        return process_pptx(converted, progress_callback=progress_callback)
+        return process_pptx(converted, progress_callback=progress_callback, display_name=path.name)
     finally:
         shutil.rmtree(converted.parent, ignore_errors=True)
 
@@ -2549,6 +2900,9 @@ async def main(
                 f"(설정값: {CONFIG['tesseract_cmd']!r})"
             )
 
+        print(f"이미지 크기 기준: {image_size_rule_label()}인 그림만 처리"
+              + (" (문서에 배치된 크기 기준, 그림 파일 직접 등록은 항상 처리)" if IMAGE_MIN_PAGE_PERCENT > 0 else ""))
+
         # 4.3.0: 설정된 이미지 처리 모델(글자 읽기 / 그림 설명)과 연결·설치 상태를 로그에 남긴다
         _IMAGE_MODEL_NOTICES.clear()
         try:
@@ -2728,7 +3082,8 @@ def _keyword_filter(query: str, entries: list[dict]) -> list[dict]:
     return filtered
 
 
-async def _raw_find(tool_name: str, query: str, mcp_url: str) -> list[dict]:
+async def _raw_find(tool_name: str, query: str, mcp_url: str, extra_args: dict | None = None,
+                    raise_error: bool = False) -> list[dict]:
     """qdrant-find/qdrant_find_mine을 호출해서 [{"content": str, "metadata": dict}, ...]로
     파싱만 하고 반환 (키워드 필터링 없음 - search_qdrant/search_my_qdrant는 여기에
     _keyword_filter를 추가로 적용하고, delete_mine_by_source()처럼 정확한 source로 다시
@@ -2738,10 +3093,12 @@ async def _raw_find(tool_name: str, query: str, mcp_url: str) -> list[dict]:
         read, write = mcp_streams[0], mcp_streams[1]
         async with ClientSession(read, write) as session:
             await session.initialize()
-            result = await session.call_tool(tool_name, {"query": query})
+            result = await session.call_tool(tool_name, {"query": query, **(extra_args or {})})
 
     if _is_tool_error(result):
         message = "\n".join(block.text for block in result.content if hasattr(block, "text")) or str(result)
+        if raise_error:
+            raise RuntimeError(mask_secrets(message))
         print(f"[검색 오류] {message}")
         return []
 
@@ -2821,6 +3178,48 @@ async def search_my_qdrant(query: str) -> list[dict]:
     delete_mine_by_metadata()가 그 항목만 정확히 지울 때 쓴다."""
     parsed = await _raw_find("qdrant_find_mine", query, MCP_URL)
     return _keyword_filter(query, parsed)
+
+
+async def search_my_storage(query: str, project_code: str | None = None) -> list[dict]:
+    """4.4.0 "내 개인 저장소" 검색 화면: qdrant_find_mine 결과를 관련도 순 그대로 돌려준다(삭제용
+    search_my_qdrant와 달리 키워드 필터를 걸지 않음). project_code를 주면 서버가 그 코드만 검색한다.
+    도구 오류는 예외(RuntimeError)."""
+    if not MCP_URL:
+        raise RuntimeError("개인 저장소 URL이 설정되지 않았습니다")
+    extra = {"project_code": project_code} if project_code else None
+    return await _raw_find("qdrant_find_mine", query, MCP_URL, extra_args=extra, raise_error=True)
+
+
+async def list_my_project_codes() -> list[str]:
+    """개인 저장소에 등록된 사업 코드 목록(qdrant_list_projects, store="mine"). 실패하면 예외."""
+    if not MCP_URL:
+        raise RuntimeError("개인 저장소 URL이 설정되지 않았습니다")
+    async with streamablehttp_client(MCP_URL) as mcp_streams:
+        read, write = mcp_streams[0], mcp_streams[1]
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            result = await session.call_tool("qdrant_list_projects", {"store": "mine"})
+    if _is_tool_error(result):
+        message = "\n".join(block.text for block in result.content if hasattr(block, "text")) or str(result)
+        raise RuntimeError(mask_secrets(message))
+    data = _structured_content(result)
+    if not (isinstance(data, dict) and "projects" in data):
+        data = None
+        for block in result.content:
+            if hasattr(block, "text"):
+                try:
+                    data = json.loads(block.text)
+                    break
+                except Exception:
+                    pass
+    if not isinstance(data, dict) or not isinstance(data.get("projects"), list):
+        raise RuntimeError("사업 목록 응답 형식을 알 수 없습니다")
+    codes = []
+    for item in data["projects"]:
+        code = item.get("project_code") if isinstance(item, dict) else None
+        if isinstance(code, str) and code.strip() and code not in codes:
+            codes.append(code)
+    return codes
 
 
 async def list_mine_qdrant() -> dict:

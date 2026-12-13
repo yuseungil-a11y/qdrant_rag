@@ -310,14 +310,18 @@ class TransferView(tk.Canvas):
     """PC -> 저장소 데이터 흐름 애니메이션 + 단계 표시. state(dict)를 받아 다시 그린다.
 
     state: {"active": bool, "direction": "up"|"down", "color": str, "stages": [..], "stage": int,
-            "target": "개인·공용" 등, "caption": str, "idle_text": str, "result": None|"success"|...}
+            "target": "개인·공용" 등, "target_lines": [저장소 이름, ...](있으면 target 대신 아이콘 아래에 한 줄씩),
+            "caption": str, "idle_text": str, "result": None|"success"|...}
     """
 
     TICK_MS = 50
 
     def __init__(self, parent, height: int = 100):
         super().__init__(parent, height=px(height), bg=CARD_BG, highlightthickness=0, bd=0)
+        self._base_height = px(height)
+        self._label_font = None
         self._state = {"active": False, "stages": [], "stage": -1, "caption": "", "target": "저장소",
+                       "target_lines": [],
                        "direction": "up", "color": ACCENT, "idle_text": "", "result": None}
         self._phase = 0.0
         self._after_id = None
@@ -325,6 +329,13 @@ class TransferView(tk.Canvas):
 
     def set_state(self, **state):
         self._state.update(state)
+        # 저장소 이름이 여러 줄이면 아이콘 아래에 다 들어가도록 요청 높이를 늘린다
+        lines = self._target_lines()
+        want = self._base_height
+        if len(lines) > 1:
+            want = max(want, self._full_height(lines))
+        if int(float(self.cget("height"))) != want:
+            self.configure(height=want)
         if self._state["active"]:
             self._start()
         else:
@@ -367,21 +378,51 @@ class TransferView(tk.Canvas):
     # 이 높이보다 작게 눌리면(작은 화면에서 아래 목록·로그를 우선 보여 줄 때) PC/저장소 그림 없이 간단히 그린다
     COMPACT_BELOW = 84
 
+    MIN_PATH_Y = 45  # 아이콘 위쪽이 단계 표시와 겹치지 않는 최소 경로 높이
+
+    def _target_lines(self) -> list[str]:
+        return list(self._state.get("target_lines") or []) or [self._state.get("target") or "저장소"]
+
+    def _label_size(self, lines: list[str], weight: str = "normal") -> tuple[int, int]:
+        """저장소 이름 묶음의 (폭, 높이) 픽셀 - 글꼴(OS·배율)에 따라 실제로 잰다."""
+        family = tkfont.nametofont("TkDefaultFont").actual("family")
+        font = tkfont.Font(root=self, family=family, size=8, weight=weight)
+        return max(font.measure(line) for line in lines), font.metrics("linespace") * len(lines)
+
+    def _compact_lines(self, h: int) -> list[str]:
+        """간단히 그릴 때: 높이가 모자라면 한 줄로 합친다."""
+        lines = self._target_lines()
+        if len(lines) > 1 and self._label_size(lines, "bold")[1] > h:
+            return [" · ".join(lines)]
+        return lines
+
+    def _full_height(self, lines: list[str]) -> int:
+        """PC/저장소 그림과 저장소 이름이 다 들어가는 최소 높이."""
+        return px(self.MIN_PATH_Y) + px(16) + self._label_size(lines)[1] + px(2)
+
     def _compact(self) -> bool:
-        return 1 < self.winfo_height() < px(self.COMPACT_BELOW)
+        limit = px(self.COMPACT_BELOW)
+        lines = self._target_lines()
+        if len(lines) > 1:
+            limit = max(limit, self._full_height(lines))
+        return 1 < self.winfo_height() < limit
 
     def _geometry(self):
         if self._compact():
             w, h = max(self.winfo_width(), 200), max(self.winfo_height(), 2)
             return w, h, px(14), w - px(14), max(min(px(36), h - px(8)), px(26))
         w, h = max(self.winfo_width(), 200), max(self.winfo_height(), 60)
-        left_x, right_x = px(48), w - px(56)
-        path_y = h // 2 + px(6)
+        label_w, label_h = self._label_size(self._target_lines())
+        # 긴 저장소 이름이 오른쪽에서, 여러 줄이 아래에서 잘리지 않게 아이콘 위치를 당긴다
+        left_x, right_x = px(48), w - max(px(56), label_w // 2 + px(6))
+        path_y = max(min(h // 2 + px(6), h - px(16) - label_h - px(2)), px(self.MIN_PATH_Y))
         return w, h, left_x, right_x, path_y
 
     def _path_ends(self, left_x, right_x):
         if self._compact():
-            return left_x + px(40), right_x - px(64)
+            h = max(self.winfo_height(), 2)
+            label_w = self._label_size(self._compact_lines(h), "bold")[0]
+            return left_x + px(40), max(right_x - max(px(64), label_w + px(8)), left_x + px(60))
         return left_x + px(34), right_x - px(32)
 
     def redraw(self):
@@ -395,8 +436,10 @@ class TransferView(tk.Canvas):
         if compact:
             # 간단히: 양 끝은 글자만("내 PC" / 저장소 이름)
             self.create_text(left_x, path_y, text="내 PC", fill=icon_color, font=(family, 8, "bold"), anchor="w")
-            self.create_text(right_x, path_y, text=st.get("target") or "저장소", fill=icon_color,
-                             font=(family, 8, "bold"), anchor="e")
+            lines = self._compact_lines(h)
+            half = self._label_size(lines, "bold")[1] // 2
+            self.create_text(right_x, max(min(path_y, h - half), half), text="\n".join(lines), fill=icon_color,
+                             font=(family, 8, "bold"), anchor="e", justify="right", tags="target")
         if not compact:
             # 내 PC(모니터)
             self.create_rectangle(left_x - px(22), path_y - px(20), left_x + px(22), path_y + px(10),
@@ -414,7 +457,8 @@ class TransferView(tk.Canvas):
             self.create_line(rx + px(20), top + px(5), rx + px(20), bottom - px(5), fill=stroke, width=2)
             self.create_oval(rx - px(20), bottom - px(10), rx + px(20), bottom, fill=fill, outline=stroke, width=2)
             self.create_oval(rx - px(20), top, rx + px(20), top + px(10), fill=fill, outline=stroke, width=2)
-            self.create_text(rx, path_y + px(29), text=st.get("target") or "저장소", fill=SUBTEXT, font=(family, 8))
+            self.create_text(rx, path_y + px(16), text="\n".join(self._target_lines()), fill=SUBTEXT,
+                             font=(family, 8), anchor="n", justify="center", tags="target")
         # 경로
         x0, x1 = self._path_ends(left_x, right_x)
         self.create_line(x0, path_y, x1, path_y, fill=FIELD_BORDER, width=px(3), dash=(px(6), px(5)), tags="path")
@@ -447,8 +491,12 @@ class TransferView(tk.Canvas):
                         self.create_line(ax0, y, ax1, y, fill=FIELD_BORDER, arrow="last", width=1)
         caption = st.get("caption") if active or st.get("result") else st.get("idle_text")
         if caption and (not compact or h >= path_y + px(20)):
-            self.create_text((x0 + x1) / 2, path_y + (px(16) if compact else px(22)), text=caption, fill=TEXT if active else SUBTEXT,
-                             font=(family, 9), width=max(x1 - x0, 50))
+            center = (x0 + x1) / 2
+            room = x1 - x0
+            if not compact:  # 저장소 이름과 겹치지 않는 폭까지만
+                room = min(room, 2 * (right_x - self._label_size(self._target_lines())[0] / 2 - px(6) - center))
+            self.create_text(center, path_y + (px(16) if compact else px(22)), text=caption,
+                             fill=TEXT if active else SUBTEXT, font=(family, 9), width=max(room, 50))
         self._draw_packets()
 
     def _pill(self, x0, y0, x1, y1, color):
