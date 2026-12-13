@@ -90,7 +90,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.4.2"
+APP_VERSION = "4.4.3"
 # 4.2.0: 사용자에게 보이는 프로그램 이름(창 제목·머리말·안내 창). 내부 식별자(exe 이름 utinfo_vdr, 설치 AppId,
 # 설정/로그 위치, 단일 실행 잠금 등)는 기존 설치·자동 업데이트 호환을 위해 바꾸지 않는다.
 APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
@@ -99,6 +99,7 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.4.3", "작성날짜 달력을 연 뒤 다른 칸에 입력이 안 되던 문제(macOS) 수정: 달력을 별도 창이 아니라 화면 안에 띄움(바깥을 누르면 닫히면서 누른 칸이 바로 선택됨), \"벡터저장소 텍스트 등록\"의 [붙여넣기] 단추를 본문 줄 하나로 정리"),
     ("4.4.2", "\"벡터저장소 텍스트 등록\" 카드의 본문 줄에 \"본문:\" 표시를 넣고, 위 메타정보가 텍스트 등록에도 적용된다는 안내 추가"),
     ("4.4.1", "추출할 이미지 크기 기준을 [설정...] > \"이미지 처리 모델\"에서 선택하거나 직접 입력해 바꿀 수 있게 함(기본값은 그대로 페이지의 1/3 이상)"),
     ("4.4.0", "문서 속 그림은 페이지(A4) 넓이의 1/3 이상으로 배치된 것만 추출·분석(그림 파일 직접 등록은 항상 처리, config.json의 image_min_page_percent로 조정), \"내 개인 저장소\" 창에 검색 탭(사업 코드 선택·본문 미리보기·복사·파일 위치) 추가, 설정의 이미지 처리 모델에서 모델 설치 여부를 바로 표시, 진행 화면의 저장소 아이콘 아래에 체크한 저장소 이름 표시"),
@@ -304,38 +305,21 @@ def _entry_real_value(entry: tk.Entry) -> str:
     return entry.get().strip()
 
 
-def _work_area(widget, x: int, y: int) -> tuple[int, int, int, int]:
-    """(x, y)가 속한 모니터의 작업 영역(왼, 위, 오른, 아래). Windows 외에는 주 화면 크기."""
-    if sys.platform == "win32":
-        import ctypes
-        from ctypes import wintypes
+class _CalendarPopup(tk.Frame):
+    """작성날짜 선택용 달력(일요일 시작). 날짜를 고르면 var에 YYYY-MM-DD를 넣고 닫는다.
+    Esc, 📅 다시 누르기, 바깥 클릭, 창 크기·스크롤·분할선 변화로 값을 바꾸지 않고 닫힌다.
 
-        class MonitorInfo(ctypes.Structure):
-            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
-                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+    4.4.3: 별도 창(Toplevel)이 아니라 본 창 안에 place로 띄우는 Frame이다. 테두리 없는 창 + grab + 강제 포커스는
+    닫은 뒤 본 창이 키보드 입력을 돌려받지 못할 수 있었다(macOS에서 보고). 그래서 키보드 포커스를 옮기지 않고
+    grab도 쓰지 않는다 - 바깥 클릭은 누른 위젯에 그대로 전달된다. 바깥 클릭·Esc는 본 창 바인딩에 덧붙였다가
+    닫을 때 덧붙인 것만 뗀다."""
 
-        user32 = ctypes.WinDLL("user32")  # 별도 인스턴스 - 다른 코드의 argtypes에 영향 없음
-        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
-        user32.MonitorFromPoint.restype = wintypes.HANDLE
-        user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
-        info = MonitorInfo()
-        info.cbSize = ctypes.sizeof(info)
-        monitor = user32.MonitorFromPoint(wintypes.POINT(x, y), 2)  # 가장 가까운 모니터
-        if user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-            area = info.rcWork
-            return area.left, area.top, area.right, area.bottom
-    return 0, 0, widget.winfo_screenwidth(), widget.winfo_screenheight()
-
-
-class _CalendarPopup(tk.Toplevel):
-    """작성날짜 선택용 팝업 달력(일요일 시작). 날짜를 고르면 var에 YYYY-MM-DD를 넣고 닫는다.
-    Esc, 팝업 바깥 클릭, 다른 창으로 전환하면 값을 바꾸지 않고 닫힌다."""
+    WATCH_MS = 100
 
     def __init__(self, anchor: tk.Widget, var: tk.StringVar):
-        super().__init__(anchor)
-        self.withdraw()
-        self.overrideredirect(True)
-        self.attributes("-topmost", True)  # 테두리 없는 창이 본 창 뒤에 가려지지 않게
+        self.owner = anchor.winfo_toplevel()
+        super().__init__(self.owner, relief="solid", bd=1)
+        self.anchor_widget = anchor
         self.var = var
         value = var.get().strip()
         self.selected = (
@@ -343,46 +327,106 @@ class _CalendarPopup(tk.Toplevel):
         )
         shown = self.selected or _dt.date.today()
         self.year, self.month = shown.year, shown.month
+        self._bindings: list[tuple[str, str]] = []
+        self._watch_id = None
 
-        body = tk.Frame(self, relief="solid", bd=1)
-        body.pack()
-        header = tk.Frame(body)
+        header = tk.Frame(self)
         header.pack(fill="x", padx=4, pady=(4, 2))
         for text, months, side in (("«", -12, "left"), ("‹", -1, "left"), ("»", 12, "right"), ("›", 1, "right")):
-            tk.Button(header, text=text, width=2, command=lambda m=months: self.move(m)).pack(side=side)
+            tk.Button(header, text=text, width=2, takefocus=0,
+                      command=lambda m=months: self.move(m)).pack(side=side)
         self.title_label = tk.Label(header, font=(KOREAN_FONT, 10, "bold"))
         self.title_label.pack(side="left", expand=True)
-        self.days_frame = tk.Frame(body)
+        self.days_frame = tk.Frame(self)
         self.days_frame.pack(padx=4)
-        footer = tk.Frame(body)
+        footer = tk.Frame(self)
         footer.pack(fill="x", padx=4, pady=4)
-        tk.Button(footer, text="오늘", command=lambda: self.choose(_dt.date.today().isoformat())).pack(side="left")
-        tk.Button(footer, text="비우기", command=lambda: self.choose("")).pack(side="right")
+        tk.Button(footer, text="오늘", takefocus=0,
+                  command=lambda: self.choose(_dt.date.today().isoformat())).pack(side="left")
+        tk.Button(footer, text="비우기", takefocus=0, command=lambda: self.choose("")).pack(side="right")
         self._draw()
-        self._place(anchor)
-
-        self.bind("<Escape>", lambda e: self.destroy())
-        self.bind("<Button-1>", self._on_click)
-        self.bind("<FocusOut>", lambda e: self.after(100, self._close_if_unfocused))
-        self.deiconify()
+        self._place()
         self.lift()
-        self.focus_force()
-        try:
-            self.wait_visibility()
-            self.grab_set()  # 앱 안의 바깥 클릭도 이 팝업으로 들어오게 함
-        except tk.TclError:
-            pass
 
-    def _place(self, anchor):
+        self._add_binding("<ButtonPress>", self._on_press)
+        self._add_binding("<Escape>", self._on_escape)
+        self._layout = self._layout_state()
+        self._watch_id = self.after(self.WATCH_MS, self._watch)
+
+    def _place(self):
+        """📅 단추 아래(자리가 없으면 위)에, 본 창 밖으로 잘리지 않게 놓는다."""
         self.update_idletasks()
+        anchor, owner = self.anchor_widget, self.owner
         width, height = self.winfo_reqwidth(), self.winfo_reqheight()
-        x, y = anchor.winfo_rootx(), anchor.winfo_rooty() + anchor.winfo_height() + 2
-        left, top, right, bottom = _work_area(self, x, y)
-        if y + height > bottom:
-            y = anchor.winfo_rooty() - height - 2  # 아래에 자리가 없으면 버튼 위로
-        x = max(left, min(x, right - width))
-        y = max(top, min(y, bottom - height))
-        self.geometry(f"+{x}+{y}")
+        left = anchor.winfo_rootx() - owner.winfo_rootx()
+        top = anchor.winfo_rooty() - owner.winfo_rooty()
+        y = top + anchor.winfo_height() + 2
+        if y + height > owner.winfo_height():
+            y = top - height - 2
+        x = max(0, min(left, owner.winfo_width() - width))
+        y = max(0, min(y, owner.winfo_height() - height))
+        self.place(x=x, y=y)
+
+    def _add_binding(self, sequence: str, handler):
+        command = self.owner.register(handler)
+        script = f'if {{"[{command} %W]" == "break"}} break\n'
+        self.owner.tk.call("bind", str(self.owner), sequence, "+" + script)
+        self._bindings.append((sequence, command))
+
+    def _remove_bindings(self):
+        """덧붙인 줄만 떼고 원래 바인딩은 그대로 둔다(파이썬 버전과 무관하게)."""
+        for sequence, command in self._bindings:
+            try:
+                script = self.owner.tk.call("bind", str(self.owner), sequence)
+                kept = "\n".join(line for line in str(script).split("\n") if command not in line)
+                self.owner.tk.call("bind", str(self.owner), sequence, kept)
+                self.owner.deletecommand(command)
+            except tk.TclError:
+                pass
+        self._bindings = []
+
+    def _inside(self, path: str, widget) -> bool:
+        return path == str(widget) or path.startswith(str(widget) + ".")
+
+    def _on_press(self, path: str):
+        # 📅 단추는 단추의 command가 닫는다(다시 누르면 닫힘). 나머지 바깥 클릭은 닫기만 하고 그대로 전달
+        if not self._inside(path, self) and path != str(self.anchor_widget):
+            self.destroy()
+
+    def _on_escape(self, path: str):
+        self.destroy()
+
+    def _layout_state(self) -> tuple:
+        """달력 위치가 어긋나게 되는 변화(창 크기, 본문 스크롤, 분할선 이동)를 알아내기 위한 값."""
+        state = [self.anchor_widget.winfo_rootx() - self.owner.winfo_rootx(),
+                 self.anchor_widget.winfo_rooty() - self.owner.winfo_rooty()]
+        widget = self.anchor_widget
+        while widget is not None:
+            state += [widget.winfo_width(), widget.winfo_height()]
+            if widget is self.owner:
+                break
+            widget = widget.master
+        return tuple(state)
+
+    def _watch(self):
+        self._watch_id = None
+        try:
+            if self._layout_state() != self._layout:
+                self.destroy()
+                return
+            self._watch_id = self.after(self.WATCH_MS, self._watch)
+        except tk.TclError:
+            self.destroy()
+
+    def destroy(self):
+        if self._watch_id is not None:
+            try:
+                self.after_cancel(self._watch_id)
+            except tk.TclError:
+                pass
+            self._watch_id = None
+        self._remove_bindings()
+        super().destroy()
 
     def move(self, months: int):
         index = self.year * 12 + self.month - 1 + months
@@ -420,22 +464,6 @@ class _CalendarPopup(tk.Toplevel):
     def choose(self, value: str):
         self.var.set(value)
         self.destroy()
-
-    def _on_click(self, event):
-        inside = (0 <= event.x_root - self.winfo_rootx() < self.winfo_width()
-                  and 0 <= event.y_root - self.winfo_rooty() < self.winfo_height())
-        if not inside:
-            self.destroy()
-
-    def _close_if_unfocused(self):
-        if not self.winfo_exists():
-            return
-        try:
-            focus = self.focus_get()
-        except KeyError:  # ttk 콤보박스 목록처럼 tkinter가 모르는 위젯에 포커스가 간 경우
-            focus = None
-        if focus is None or not str(focus).startswith(str(self)):
-            self.destroy()
 
 
 class App:
@@ -807,10 +835,6 @@ class App:
         tk.Label(paste_title_frame, text="제목:").pack(side="left")
         self.paste_title_entry = tk.Entry(paste_title_frame)
         self.paste_title_entry.pack(side="left", fill="x", expand=True, padx=(5, 0), ipady=2)
-        tk.Button(
-            paste_title_frame, text="붙여넣기",
-            command=lambda: self._paste_from_clipboard(self.paste_title_entry),
-        ).pack(side="left", padx=(5, 0))
 
         paste_text_toolbar = tk.Frame(paste_frame)
         paste_text_toolbar.pack(fill="x", pady=(2, 0))
@@ -1247,7 +1271,7 @@ class App:
 
     def open_calendar(self):
         if self._calendar_popup is not None and self._calendar_popup.winfo_exists():
-            self._calendar_popup.lift()
+            self._calendar_popup.destroy()  # 📅를 다시 누르면 닫는다
             return
         self._calendar_popup = _CalendarPopup(self.calendar_button, self.doc_date_var)
 
@@ -2023,8 +2047,8 @@ class App:
 
         put("그 밖의 기능\n", "h2")
         for title, body in (
-            ("벡터저장소 텍스트 등록", "파일 없이 글을 바로 등록합니다. '제목:'을 적고(또는 오른쪽 [붙여넣기]), '본문:' 칸에 "
-             "글을 붙여넣은 뒤(본문 줄의 [붙여넣기]) [텍스트 등록]. 1단계의 저장소·메타정보(사업명·프로젝트 코드·문서유형·"
+            ("벡터저장소 텍스트 등록", "파일 없이 글을 바로 등록합니다. '제목:'을 적고(Ctrl+V, Mac은 Command+V 가능), '본문:' 칸에 "
+             "글을 붙여넣은 뒤([붙여넣기] 단추는 본문용) [텍스트 등록]. 1단계의 저장소·메타정보(사업명·프로젝트 코드·문서유형·"
              "태그 등)가 함께 적용되며, 작성날짜를 비우면 파일 수정일 대신 등록한 날짜가 들어갑니다."),
             ("내 개인 저장소 보기", "[내 저장소 목록 보기...]를 누르면 내 저장소에 등록된 파일과 청크·이미지 수를 "
              "보여 줍니다."),
