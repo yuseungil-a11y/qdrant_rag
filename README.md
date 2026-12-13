@@ -62,7 +62,8 @@ macOS에서는 Tesseract/LibreOffice를 각각 `brew install tesseract tesseract
 
 **크기 기준(4.4.0)**: PDF·PPTX·PPT·XLSX·HWPX 안의 그림은 문서에 **배치된 넓이가 페이지(A4) 넓이의 1/3 이상**인 것만
 처리한다(정확히 1/3 포함, 픽셀 수가 아니라 배치 크기). 위 표의 장수 제한은 기준을 통과한 그림에 적용된다. 배치 크기를 알 수
-없으면 처리하고 로그에 남긴다. `config.json`의 `image_min_page_percent`로 바꾼다(0이면 제한 없음).
+없으면 처리하고 로그에 남긴다. 기준은 [설정...] > "이미지 처리 모델" > "추출할 이미지 크기"에서 바꾼다(4.4.1,
+`config.json`의 `image_min_page_percent`, 0이면 제한 없음). 진행 중인 업로드에는 시작할 때 값이 적용된다.
 
 `.doc`/`.ppt`는 antiword 또는 LibreOffice가 없으면 안내 메시지만 찍고 건너뜀 (프로그램은 죽지 않음).
 

@@ -90,7 +90,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.4.0"
+APP_VERSION = "4.4.1"
 # 4.2.0: 사용자에게 보이는 프로그램 이름(창 제목·머리말·안내 창). 내부 식별자(exe 이름 utinfo_vdr, 설치 AppId,
 # 설정/로그 위치, 단일 실행 잠금 등)는 기존 설치·자동 업데이트 호환을 위해 바꾸지 않는다.
 APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
@@ -99,6 +99,7 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.4.1", "추출할 이미지 크기 기준을 [설정...] > \"이미지 처리 모델\"에서 선택하거나 직접 입력해 바꿀 수 있게 함(기본값은 그대로 페이지의 1/3 이상)"),
     ("4.4.0", "문서 속 그림은 페이지(A4) 넓이의 1/3 이상으로 배치된 것만 추출·분석(그림 파일 직접 등록은 항상 처리, config.json의 image_min_page_percent로 조정), \"내 개인 저장소\" 창에 검색 탭(사업 코드 선택·본문 미리보기·복사·파일 위치) 추가, 설정의 이미지 처리 모델에서 모델 설치 여부를 바로 표시, 진행 화면의 저장소 아이콘 아래에 체크한 저장소 이름 표시"),
     ("4.3.2", "(macOS) 매직마우스·트랙패드 두 손가락 스크롤이 안 되던 문제 수정"),
     ("4.3.1", "(macOS) 한글 입력 상태에서 Cmd+C/V/X/A가 안 되던 문제와 파란 단추 글씨가 안 보이던 문제 수정"),
@@ -440,9 +441,9 @@ class App:
     # 툴팁("ⓘ" 버튼 팝업과 공유)에 쓰는 "이미지 처리" 안내 - 한 군데만 고치면 되게 상수로 뺌.
     _IMAGE_PROCESSING_HELP_TEXT = (
         "처리하는 그림\n"
-        "  문서에 배치된 크기가 페이지(A4) 넓이의 1/3 이상인 그림만 추출합니다.\n"
+        "  문서에 배치된 크기가 페이지(A4) 넓이의 1/3(기본) 이상인 그림만 추출합니다.\n"
         "  그림 파일(.jpg/.png)을 직접 등록하면 크기와 상관없이 처리합니다.\n"
-        "  바꾸려면 config.json의 image_min_page_percent(0이면 제한 없음)\n\n"
+        "  바꾸려면 [설정...] > '이미지 처리 모델' > '추출할 이미지 크기'\n\n"
         "OCR(이미지 속 글자 인식)\n"
         "  Tesseract 엔진 설치 필요(파이썬 패키지와 별도)\n"
         "  Windows: https://github.com/UB-Mannheim/tesseract/wiki 에서 설치\n"
@@ -1954,7 +1955,8 @@ class App:
             "(그래서 1단계를 먼저 합니다).\n",
             "③ 문서 속 그림 글자까지 등록하려면 등록 전에 '이미지 처리(추출/OCR/캡션)'를 켭니다(느려짐, ⓘ에 필요한 "
             "프로그램 안내).\n",
-            "④ 그림은 문서에 배치된 크기가 페이지(A4) 넓이의 1/3 이상인 것만 처리합니다(작은 그림·로고는 건너뛰고 "
+            "④ 그림은 문서에 배치된 크기가 페이지(A4) 넓이의 1/3(기본) 이상인 것만 처리합니다. 기준은 [설정...] > "
+            "'이미지 처리 모델'에서 바꿉니다(작은 그림·로고는 건너뛰고 "
             "진행 상태 로그에 개수를 남김). 그림 파일을 직접 등록하면 항상 처리합니다.\n",
         ):
             put(line, "step")
@@ -2412,8 +2414,89 @@ class App:
         canvas.bind("<Configure>", lambda e: canvas.itemconfig(body_window, width=e.width))
 
         self.image_model_widgets = {}
+        self.image_size_widgets = self._build_image_size_section(body)
         for role in (vision_models.ROLE_OCR, vision_models.ROLE_CAPTION):
             self._build_image_model_section(body, role, win)
+
+    # 4.4.1: "추출할 이미지 크기" 선택지 (표시 이름, 페이지 대비 %). 마지막은 직접 입력.
+    _IMAGE_SIZE_PRESETS = (
+        ("제한 없음", 0.0), ("페이지의 1/4 이상", 25.0), ("페이지의 1/3 이상 (기본)", 100 / 3),
+        ("페이지의 1/2 이상", 50.0), ("페이지의 2/3 이상", 200 / 3),
+    )
+    _IMAGE_SIZE_CUSTOM = "직접 입력"
+
+    def _build_image_size_section(self, parent) -> dict:
+        frame = tk.LabelFrame(parent, text="추출할 이미지 크기", font=(KOREAN_FONT, 10, "bold"), padx=10, pady=6)
+        frame.pack(fill="x", padx=(0, 10), pady=(4, 8))
+
+        current = register.IMAGE_MIN_PAGE_PERCENT
+        preset = next((name for name, value in self._IMAGE_SIZE_PRESETS
+                       if abs(value - current) <= register.IMAGE_PERCENT_TOLERANCE), None)
+        if current == 0:
+            preset = self._IMAGE_SIZE_PRESETS[0][0]
+        elif preset == self._IMAGE_SIZE_PRESETS[0][0]:  # 0에 아주 가까운 값은 "제한 없음"이 아님
+            preset = None
+
+        row = tk.Frame(frame)
+        row.pack(fill="x")
+        choice_var = tk.StringVar(value=preset or self._IMAGE_SIZE_CUSTOM)
+        box = ttk.Combobox(row, textvariable=choice_var, state="readonly", width=24,
+                           values=[name for name, _v in self._IMAGE_SIZE_PRESETS] + [self._IMAGE_SIZE_CUSTOM])
+        box.pack(side="left")
+        entry = tk.Entry(row, width=8, justify="right")
+        entry.pack(side="left", padx=(8, 2))
+        tk.Label(row, text="%").pack(side="left")
+
+        btn_row = tk.Frame(frame)
+        btn_row.pack(fill="x", pady=(6, 2))
+        save_btn = ui_theme.make_button(btn_row, "저장", None, kind="primary")
+        save_btn.pack(side="left")
+        status = tk.Label(btn_row, text="", anchor="w", justify="left", font=(KOREAN_FONT, 9))
+        status.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        status.bind("<Configure>", lambda e: status.config(wraplength=max(e.width - 4, 150)))
+
+        note = tk.Label(
+            frame, fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9), anchor="w", justify="left",
+            text="문서에서 보이는(배치된) 크기가 페이지 넓이의 이 비율 이상인 그림만 추출합니다. Excel은 A4 넓이가 "
+                 "기준입니다. 직접 고른 그림 파일은 크기와 상관없이 항상 처리합니다. 저장하면 다음 업로드부터 적용됩니다.")
+        note.pack(fill="x")
+        note.bind("<Configure>", lambda e: note.config(wraplength=max(e.width - 4, 200)))
+
+        def show_value(name: str):
+            value = dict(self._IMAGE_SIZE_PRESETS).get(name)
+            entry.config(state="normal")
+            if value is not None:
+                entry.delete(0, "end")
+                entry.insert(0, f"{round(value, 2):g}")
+                entry.config(state="readonly")
+
+        show_value(choice_var.get())
+        if preset is None:
+            entry.delete(0, "end")
+            entry.insert(0, str(int(current)) if current == int(current) else repr(current))
+
+        def save(_event=None):
+            value = dict(self._IMAGE_SIZE_PRESETS).get(choice_var.get())
+            if value is None:
+                value = register.check_min_page_percent_input(entry.get())
+                if value is None:
+                    status.config(text="저장하지 않음 - 0~100 사이의 숫자를 입력하세요", fg=ui_theme.DANGER)
+                    return
+            ok = register.save_image_min_percent(value)
+            status.config(text="저장했습니다. 다음 업로드부터 적용됩니다." if ok
+                          else "파일에 저장하지 못했습니다(이번 실행에만 적용)",
+                          fg=ui_theme.SUCCESS if ok else ui_theme.DANGER)
+            self._log_config_saved(f"추출할 이미지 크기({register.image_size_rule_label(value)})", ok)
+
+        def on_choice(_event=None):
+            show_value(choice_var.get())
+            status.config(text="")
+
+        box.bind("<<ComboboxSelected>>", on_choice)
+        entry.bind("<Return>", save)
+        save_btn.config(command=save)
+        return {"frame": frame, "choice_var": choice_var, "box": box, "entry": entry, "save_btn": save_btn,
+                "status": status}
 
     def _build_image_model_section(self, parent, role: str, win):
         saved = register.image_model_settings(role)

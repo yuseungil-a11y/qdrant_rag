@@ -460,6 +460,26 @@ def parse_min_page_percent(value) -> float:
     return number
 
 
+def check_min_page_percent_input(text) -> float | None:
+    """설정 화면에 직접 입력한 값. 0~100의 숫자(끝의 % 허용)가 아니면 None(저장하지 않음)."""
+    try:
+        number = float(str(text).strip().removesuffix("%").strip())
+    except ValueError:
+        return None
+    return number if 0 <= number <= 100 else None
+
+
+def save_image_min_percent(percent: float) -> bool:
+    """설정 화면 "추출할 이미지 크기" 저장. 다음 업로드부터 적용(진행 중인 업로드는 시작할 때 값 유지).
+    False면 파일 저장은 안 됐지만 이번 실행에는 적용됨."""
+    global IMAGE_MIN_PAGE_PERCENT
+    percent = parse_min_page_percent(percent)
+    CONFIG["image_min_page_percent"] = percent
+    ok = write_config_file(CONFIG)
+    IMAGE_MIN_PAGE_PERCENT = percent
+    return ok
+
+
 def read_config_file() -> dict:
     """config.json을 읽어 dict로 돌려준다. 메모장 등이 붙이는 UTF-8 BOM을 허용하고, 빈
     파일은 빈 설정으로 본다. 읽기/파싱 실패나 최상위가 객체가 아니면 예외를 던진다."""
@@ -1215,12 +1235,23 @@ _A4_EMU_AREA = (210 * 36000) * (297 * 36000)
 _A4_HWPUNIT = (59528, 84188)  # 210x297mm (1 HWPUNIT = 1/7200 inch)
 
 
+# 업로드를 시작할 때 고정한 기준값(업로드 중 설정을 바꿔도 그 업로드에는 섞이지 않게)
+_MIN_PERCENT_SNAPSHOT: contextvars.ContextVar = contextvars.ContextVar("register_min_page_percent", default=None)
+
+
+def current_min_page_percent() -> float:
+    pinned = _MIN_PERCENT_SNAPSHOT.get()
+    return IMAGE_MIN_PAGE_PERCENT if pinned is None else pinned
+
+
 def image_size_rule_label(percent: float | None = None) -> str:
-    percent = IMAGE_MIN_PAGE_PERCENT if percent is None else percent
+    percent = current_min_page_percent() if percent is None else percent
     if percent <= 0:
         return "크기 제한 없음"
     if abs(percent - 100 / 3) <= IMAGE_PERCENT_TOLERANCE:
         return "페이지(A4) 넓이의 1/3(33.33%) 이상"
+    if abs(percent - 200 / 3) <= IMAGE_PERCENT_TOLERANCE:
+        return "페이지(A4) 넓이의 2/3(66.67%) 이상"
     return f"페이지(A4) 넓이의 {round(percent, 2):g}% 이상"
 
 
@@ -1228,7 +1259,7 @@ class _ImageSizeFilter:
     """파일 하나의 크기 기준 판정과 개수 집계."""
 
     def __init__(self):
-        self.percent = IMAGE_MIN_PAGE_PERCENT
+        self.percent = current_min_page_percent()
         self.skipped = 0
         self.unknown = 0
 
@@ -1301,7 +1332,7 @@ def _pdf_image_ratios(page, images: list) -> dict[int, float | None]:
                   for img in images}
 
         # 2) 같은 크기의 그림이 여럿이고 그중 큰 배치가 있으면, 어느 그림인지 내용으로 가린다
-        threshold = IMAGE_MIN_PAGE_PERCENT - IMAGE_PERCENT_TOLERANCE
+        threshold = current_min_page_percent() - IMAGE_PERCENT_TOLERANCE
         ambiguous = [img for img in images
                      if len(same_size.get((img[2], img[3]), ())) > 1 and result[img[0]] is not None
                      and result[img[0]] * 100 >= threshold]
@@ -1726,7 +1757,7 @@ def _hwpx_image_ratios(z: zipfile.ZipFile, names: list[str]) -> dict[str, float 
     for name in names:
         ratio = best.get(name)
         # 크기를 모르는 배치가 있으면, 아는 배치가 기준을 넘지 않는 한 "알 수 없음"으로 본다
-        if name in unknown and (ratio is None or ratio * 100 + IMAGE_PERCENT_TOLERANCE < IMAGE_MIN_PAGE_PERCENT):
+        if name in unknown and (ratio is None or ratio * 100 + IMAGE_PERCENT_TOLERANCE < current_min_page_percent()):
             ratio = None
         result[name] = ratio
     return result
@@ -2868,7 +2899,16 @@ async def _register_one_file(sessions, f: Path, i: int, total: int, progress_cal
 _STOP_CHECK_LABELS = {"페이지", "슬라이드", "시트", "이미지"}
 
 
-async def main(
+async def main(*args, **kwargs):
+    """_run_main을 이미지 크기 기준을 시작 시점 값으로 고정한 채 실행한다(파라미터는 _run_main과 같음)."""
+    token = _MIN_PERCENT_SNAPSHOT.set(IMAGE_MIN_PAGE_PERCENT)
+    try:
+        return await _run_main(*args, **kwargs)
+    finally:
+        _MIN_PERCENT_SNAPSHOT.reset(token)
+
+
+async def _run_main(
     targets: Path | list[Path], progress_callback=None,
     personal: bool = True, shared: bool = False, proposal: bool = False,
     stop_event=None, doc_meta: dict | None = None,
@@ -2901,7 +2941,7 @@ async def main(
             )
 
         print(f"이미지 크기 기준: {image_size_rule_label()}인 그림만 처리"
-              + (" (문서에 배치된 크기 기준, 그림 파일 직접 등록은 항상 처리)" if IMAGE_MIN_PAGE_PERCENT > 0 else ""))
+              + (" (문서에 배치된 크기 기준, 그림 파일 직접 등록은 항상 처리)" if current_min_page_percent() > 0 else ""))
 
         # 4.3.0: 설정된 이미지 처리 모델(글자 읽기 / 그림 설명)과 연결·설치 상태를 로그에 남긴다
         _IMAGE_MODEL_NOTICES.clear()
