@@ -43,6 +43,7 @@ import mcp_config_helper
 import register
 import self_update
 import my_storage
+import source_trash
 import transfer_status
 import ui_theme
 import vision_models
@@ -90,7 +91,10 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.4.3"
+APP_VERSION = "4.5.0"
+
+# 4.5.0: 상단 저장소 키 상태(저장소 체크·등록 시작 때 검사)
+KEY_OK, KEY_NOT_SET, KEY_FAILED, KEY_CHECKING = "ok", "not_set", "failed", "checking"
 # 4.2.0: 사용자에게 보이는 프로그램 이름(창 제목·머리말·안내 창). 내부 식별자(exe 이름 utinfo_vdr, 설치 AppId,
 # 설정/로그 위치, 단일 실행 잠금 등)는 기존 설치·자동 업데이트 호환을 위해 바꾸지 않는다.
 APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
@@ -99,6 +103,7 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.5.0", "새 Claude 데스크톱 앱(설정 위치 %LOCALAPPDATA%\\Claude-Data)에 MCP 연동·위키 계정 설정이 반영되지 않던 문제 수정(저장한 파일 위치와 Claude 완전 종료 후 재실행 안내 표시), 파일등록 카드에 \"등록 후 원본 삭제(휴지통으로 이동)\" 체크 추가(시작 전 확인, 휴지통으로만 옮기고 영구 삭제는 하지 않음, 옮기는 것은 등록에 성공한 일반 텍스트·마크다운·그림/개체 없는 .docx·글자만 있는 .pdf와 빈 파일뿐이고 그 밖의 형식·실패·일부만 저장된 파일은 원본을 남김, 중지·오류·전부 실패 시 하나도 옮기지 않음), 진행 화면에 [실패 파일 다시 시도] 추가(실패·중지로 시작 안 한 파일만 같은 저장소·메타정보로 다시 등록), 키가 미설정·실패인 저장소를 체크하거나 그 상태로 등록을 시작하면 알리고 체크 해제, .ppt/.doc 변환 실패가 '등록 완료(0청크)'로 보이던 문제 수정, .docx의 표·글상자·머리글·바닥글·각주·메모 글자도 등록, ANSI(CP949)·UTF-16 텍스트·HTML의 한글이 빠지던 문제 수정"),
     ("4.4.3", "작성날짜 달력을 연 뒤 다른 칸에 입력이 안 되던 문제(macOS) 수정: 달력을 별도 창이 아니라 화면 안에 띄움(바깥을 누르면 닫히면서 누른 칸이 바로 선택됨), \"벡터저장소 텍스트 등록\"의 [붙여넣기] 단추를 본문 줄 하나로 정리"),
     ("4.4.2", "\"벡터저장소 텍스트 등록\" 카드의 본문 줄에 \"본문:\" 표시를 넣고, 위 메타정보가 텍스트 등록에도 적용된다는 안내 추가"),
     ("4.4.1", "추출할 이미지 크기 기준을 [설정...] > \"이미지 처리 모델\"에서 선택하거나 직접 입력해 바꿀 수 있게 함(기본값은 그대로 페이지의 1/3 이상)"),
@@ -467,6 +472,18 @@ class _CalendarPopup(tk.Frame):
 
 
 class App:
+    # 4.5.0: 등록 후 원본 휴지통 이동
+    TRASH_CHECK_TEXT = "등록 후 원본 삭제(휴지통으로 이동)"
+    _TRASH_HELP_TEXT = (
+        "켜면 이번 파일등록(끌어다 놓기·파일 선택·폴더 선택)이 끝난 뒤 놓은 파일·폴더를 휴지통으로 옮깁니다.\n"
+        "• 시작할 때 한 번 확인합니다. 옮기는 것은 일반 텍스트(.txt)·마크다운(.md), 그림·개체 없는 .docx, 글자만 있는\n"
+        "  .pdf, 빈 파일뿐이고, 그 밖의 형식(.pptx·.xlsx·.hwp·그림 파일 등)은 등록만 하고 원본은 남깁니다.\n"
+        "• 등록에 실패했거나 중지로 처리되지 않은 파일은 남겨 [실패 파일 다시 시도]에 씁니다(성공하면 그때 같은 기준으로 옮김).\n"
+        "• 영구 삭제는 하지 않습니다. 휴지통을 쓸 수 없는 위치(네트워크·이동식 드라이브 등)는 그대로 둡니다.\n"
+        "• 업로드 중지·오류 중단·하나도 등록되지 않으면 아무것도 옮기지 않습니다.\n"
+        "• 등록 한 번이 끝나면 이 체크는 다시 꺼집니다."
+    )
+
     # 툴팁("ⓘ" 버튼 팝업과 공유)에 쓰는 "이미지 처리" 안내 - 한 군데만 고치면 되게 상수로 뺌.
     _IMAGE_PROCESSING_HELP_TEXT = (
         "처리하는 그림\n"
@@ -676,6 +693,16 @@ class App:
         _add_tooltip(self.stop_registration_button,
                      "등록(업로드) 중에만 누를 수 있습니다. 이미 저장된 분량은 서버에 남고, 결과에 파일별로 "
                      "완료 / 일부만 저장 / 시작 안 함이 표시됩니다.")
+        # 4.5.0(사용자 요청): 파일등록이 끝난 뒤 실패한 파일(+ 업로드 중지·오류 중단으로 시작하지 않은 파일)만 같은 저장소·
+        # 같은 메타정보로 다시 등록. 완료·일부러 건너뜀·일부만 저장된 파일은 다시 보내지 않는다.
+        self._retry_state: dict | None = None
+        self.retry_failed_button = ui_theme.make_button(
+            progress_frame, self.RETRY_BUTTON_TEXT, self.retry_failed_files, state="disabled",
+        )
+        self.retry_failed_button.pack(side="left", padx=(px(6), 0))
+        _add_tooltip(self.retry_failed_button,
+                     "파일등록이 끝난 뒤 등록에 실패한 파일이 있으면 누를 수 있습니다. 실패한 파일과 중지·중단으로 시작하지 "
+                     "않은 파일만 처음과 같은 저장소·메타정보로 다시 등록합니다(완료·건너뜀·일부만 저장된 파일은 제외).")
 
         detail_frame = tk.Frame(pbody)
         self.file_progress_label = tk.Label(detail_frame, text="파일 -/-", fg="#333333", anchor="w")
@@ -764,12 +791,14 @@ class App:
         tk.Checkbutton(
             target_frame, text="개인 저장소에 등록",
             variable=self.personal_store_var, font=(KOREAN_FONT, 10, "bold"),
+            command=lambda: self._on_store_checked("개인"),
         ).pack(side="left")
         # 공용 저장소는 팀 전체가 보게 되므로 실수로 올리는 일이 없도록 기본값은 항상 꺼짐
         self.shared_store_var = tk.BooleanVar(value=False)
         tk.Checkbutton(
             target_frame, text="공용 저장소에 등록",
             variable=self.shared_store_var, font=(KOREAN_FONT, 10, "bold"),
+            command=lambda: self._on_store_checked("공용"),
         ).pack(side="left", padx=(15, 0))
         # 명시적 사용자 요청("벡터 공용 저장소를 한개 더 만들고 싶어, 저장소 이름은
         # proposal_data") - 팀 공용 저장소(utinfo_docs)와는 별도인 두 번째 공용 저장소.
@@ -777,6 +806,7 @@ class App:
         tk.Checkbutton(
             target_frame, text="전략기획실 자료저장소 등록",
             variable=self.proposal_store_var, font=(KOREAN_FONT, 10, "bold"),
+            command=lambda: self._on_store_checked("전략기획실"),
         ).pack(side="left", padx=(15, 0))
 
         tk.Label(
@@ -818,6 +848,17 @@ class App:
 
         self.status_label = tk.Label(btn_frame, text="● 대기 중", fg="#555555")
         self.status_label.pack(side="right")
+
+        # 4.5.0(사용자 요청): 등록이 끝나면 끌어다 놓거나 선택한 원본을 휴지통으로 옮긴다. 기본은 꺼짐, 저장하지 않으며
+        # 등록 한 번이 끝나면 다시 꺼진다(source_trash.py 안전 규칙 참고). 파일등록(끌어다 놓기·파일 선택·폴더 선택)에만 적용.
+        trash_frame = tk.Frame(qdrant_frame)
+        trash_frame.pack(fill="x", pady=(px(4), 0))
+        self.trash_originals_var = tk.BooleanVar(value=False)
+        self.trash_originals_check = tk.Checkbutton(
+            trash_frame, text=self.TRASH_CHECK_TEXT, variable=self.trash_originals_var,
+        )
+        self.trash_originals_check.pack(side="left")
+        _add_tooltip(self.trash_originals_check, self._TRASH_HELP_TEXT)
 
         paste_frame = card("벡터저장소 텍스트 등록")
 
@@ -1394,7 +1435,8 @@ class App:
             self.root.after(
                 0,
                 lambda: self._set_key_status("공용", self.shared_key_status_label, "공용키: 미설정", "#888888",
-                                             "공용 저장소 URL이 설정되지 않았습니다(필수 아님, 설정에서 입력)."),
+                                             "공용 저장소 URL이 설정되지 않았습니다(필수 아님, 설정에서 입력).",
+                                             state=KEY_NOT_SET, short="URL 미설정"),
             )
         if register.MCP_URL_PROPOSAL:
             self._check_one_key_status(
@@ -1404,7 +1446,8 @@ class App:
             self.root.after(
                 0,
                 lambda: self._set_key_status("전략기획실", self.proposal_key_status_label, "전략기획실키: 미설정",
-                                             "#888888", "전략기획실 저장소 URL이 설정되지 않았습니다(필수 아님, 설정에서 입력)."),
+                                             "#888888", "전략기획실 저장소 URL이 설정되지 않았습니다(필수 아님, 설정에서 입력).",
+                                             state=KEY_NOT_SET, short="URL 미설정"),
             )
 
     def _mark_key_status_checking(self, *labels: str):
@@ -1413,39 +1456,190 @@ class App:
         widgets = {"개인": self.personal_key_status_label, "공용": self.shared_key_status_label,
                    "전략기획실": self.proposal_key_status_label}
         for label in labels:
-            self._set_key_status(label, widgets[label], f"{label}키: 확인 중...", "#888888", "")
+            self._set_key_status(label, widgets[label], f"{label}키: 확인 중...", "#888888", "", state=KEY_CHECKING)
 
-    def _set_key_status(self, label: str, status_widget: tk.Label, text: str, fg: str, tooltip: str):
-        """상단 키 상태 라벨 갱신(메인 스레드에서 호출). 라벨에는 짧은 문구만, 전체 사유는 툴팁으로."""
+    def _set_key_status(self, label: str, status_widget: tk.Label, text: str, fg: str, tooltip: str,
+                        state: str | None = None, short: str = ""):
+        """상단 키 상태 라벨 갱신(메인 스레드에서 호출). 라벨에는 짧은 문구만, 전체 사유는 툴팁으로.
+        4.5.0: state(KEY_OK/KEY_NOT_SET/KEY_FAILED/KEY_CHECKING)를 기억해 저장소 체크·등록 시작 때 쓴다."""
         status_widget.config(text=text, fg=fg)
         tip = getattr(self, "_key_status_tooltips", {}).get(label)
         if tip is not None:
             tip.text = register.mask_secrets(tooltip)
+        if state is not None:
+            if not hasattr(self, "_key_states"):
+                self._key_states = {}
+            self._key_states[label] = (state, short)
 
-    def _check_one_key_status(self, label: str, mcp_url: str, status_widget: tk.Label):
-        result = register.check_key_status(mcp_url)
-        if result["ok"]:
-            self.log(f"[안내] {label} 저장소 키 인증 확인됨")
-            self.root.after(
-                0, lambda: self._set_key_status(label, status_widget, f"{label}키: ✓ 정상", "#2e7d32",
-                                                f"{label} 저장소 키 인증 정상"),
-            )
-        elif result.get("state") == "not_set" and result.get("short") == "미설정":
+    @staticmethod
+    def _classify_key_result(result: dict) -> str:
+        """register.check_key_status 결과 -> KEY_OK / KEY_NOT_SET(주소·키 비어 있음 - 다시 확인해도 같음) / KEY_FAILED."""
+        if result.get("ok"):
+            return KEY_OK
+        if result.get("state") == "not_set":
+            return KEY_NOT_SET
+        return KEY_FAILED
+
+    def _apply_key_result(self, label: str, status_widget: tk.Label, result: dict):
+        """키 확인 결과를 상단 라벨·상태에 반영(메인 스레드)."""
+        state = self._classify_key_result(result)
+        if state == KEY_OK:
+            self._set_key_status(label, status_widget, f"{label}키: ✓ 정상", "#2e7d32",
+                                 f"{label} 저장소 키 인증 정상", state=KEY_OK)
+        elif state == KEY_NOT_SET and result.get("short") == "미설정":
             # 4.3.0: 주소는 있지만 키가 비어 있음 - 실패(빨강)가 아니라 "미설정"(회색)
-            self.root.after(
-                0, lambda: self._set_key_status(label, status_widget, f"{label}키: 미설정", "#888888",
-                                                f"{label} 저장소 키가 비어 있습니다(설정 안 함)."),
-            )
+            self._set_key_status(label, status_widget, f"{label}키: 미설정", "#888888",
+                                 f"{label} 저장소 키가 비어 있습니다(설정 안 함).", state=KEY_NOT_SET, short="미설정")
         else:
             # 4.0.2: 라벨에는 짧은 문구(short), 전체 사유는 툴팁·진행 로그로. 사유는 key= 값을 가린 뒤 표시
             # (requests 예외 메시지에 요청 URL이 그대로 들어가 키가 화면에 보이던 문제, QA m2).
             reason = register.mask_secrets(result.get("reason") or "알 수 없는 오류")
             short = result.get("short") or "인증 실패"
+            self._set_key_status(label, status_widget, f"{label}키: ✗ {short}", "#c0392b",
+                                 f"{label} 저장소 키 인증 실패: {reason}", state=state, short=short)
+
+    def _check_one_key_status(self, label: str, mcp_url: str, status_widget: tk.Label):
+        result = register.check_key_status(mcp_url)
+        if result["ok"]:
+            self.log(f"[안내] {label} 저장소 키 인증 확인됨")
+        elif not (result.get("state") == "not_set" and result.get("short") == "미설정"):
+            reason = register.mask_secrets(result.get("reason") or "알 수 없는 오류")
             self.log(f"[경고] {label} 저장소 키 인증 실패: {reason}")
-            self.root.after(
-                0, lambda: self._set_key_status(label, status_widget, f"{label}키: ✗ {short}", "#c0392b",
-                                                f"{label} 저장소 키 인증 실패: {reason}"),
-            )
+        self.root.after(0, lambda: self._apply_key_result(label, status_widget, result))
+
+    # ------------------------------------------------------------------
+    # 4.5.0: 저장소를 체크했는데 그 저장소 키가 미설정·실패이면 알린다(체크 해제). 실패는 한 번 다시 확인한 뒤 알린다.
+    # 등록 시작(파일·텍스트)도 같은 기준으로 막는다. 키가 정상인 저장소는 예전과 똑같이 동작.
+    # ------------------------------------------------------------------
+    _STORE_VAR_LABELS = (("personal", "개인"), ("shared", "공용"), ("proposal", "전략기획실"))
+
+    def _store_var(self, label: str) -> tk.BooleanVar:
+        return {"개인": self.personal_store_var, "공용": self.shared_store_var,
+                "전략기획실": self.proposal_store_var}[label]
+
+    def _store_status_widget(self, label: str) -> tk.Label:
+        return {"개인": self.personal_key_status_label, "공용": self.shared_key_status_label,
+                "전략기획실": self.proposal_key_status_label}[label]
+
+    @staticmethod
+    def _store_url(label: str) -> str:
+        return {"개인": register.MCP_URL, "공용": register.MCP_URL_SHARED,
+                "전략기획실": register.MCP_URL_PROPOSAL}[label] or ""
+
+    def _key_state(self, label: str) -> tuple[str, str]:
+        return getattr(self, "_key_states", {}).get(label, (KEY_CHECKING, ""))
+
+    @staticmethod
+    def _store_key_message(problems: list[tuple[str, str]], unchecked: bool) -> str:
+        lines = []
+        for label, state_text in problems:
+            lines.append(f"• {label} 저장소 키: {state_text}")
+        tail = "\n\n해당 저장소 체크를 해제했습니다." if unchecked else ""
+        return ("선택한 저장소의 키를 쓸 수 없습니다.\n\n" + "\n".join(lines)
+                + "\n\n[설정...] > [Qdrant 저장소]에서 키(주소)를 입력하거나 확인한 뒤 다시 체크하세요."
+                + "\n(키가 없으면 상단의 [개인인증키 발급/재발급...]으로 개인 키를 받을 수 있습니다.)" + tail)
+
+    @staticmethod
+    def _key_state_text(state: str, short: str) -> str:
+        if state == KEY_NOT_SET:
+            return short or "미설정"
+        return f"실패({short or '인증 실패'})"
+
+    def _on_store_checked(self, label: str):
+        """저장소 체크박스를 눌렀을 때(메인 스레드). 켤 때만 검사한다."""
+        var = self._store_var(label)
+        if not var.get():
+            return
+        state, short = self._key_state(label)
+        if state == KEY_NOT_SET:
+            var.set(False)
+            self.log(f"[알림] {label} 저장소 키가 미설정이라 체크를 해제했습니다.")
+            messagebox.showwarning("저장소 키 확인 필요",
+                                   self._store_key_message([(label, self._key_state_text(state, short))], True),
+                                   parent=self.root)
+        elif state == KEY_FAILED:
+            self._recheck_store_keys([label], lambda: self._after_store_recheck(label))
+
+    def _after_store_recheck(self, label: str):
+        var = self._store_var(label)
+        state, short = self._key_state(label)
+        if state in (KEY_OK, KEY_CHECKING) or not var.get():
+            return  # 다시 확인해 보니 정상이거나, 그사이 사용자가 체크를 끔
+        var.set(False)
+        self.log(f"[알림] {label} 저장소 키 확인 실패로 체크를 해제했습니다.")
+        messagebox.showwarning("저장소 키 확인 필요",
+                               self._store_key_message([(label, self._key_state_text(state, short))], True),
+                               parent=self.root)
+
+    def _recheck_store_keys(self, labels: list[str], on_done):
+        """실패로 표시된 키를 백그라운드에서 한 번 다시 확인하고(화면 멈춤 없음), 결과를 반영한 뒤 on_done()(메인 스레드)."""
+        pending = getattr(self, "_key_recheck_pending", None)
+        if pending is None:
+            pending = self._key_recheck_pending = set()
+        labels = [lb for lb in labels if lb not in pending]
+        if not labels:
+            return
+        pending.update(labels)
+        for lb in labels:
+            self._set_key_status(lb, self._store_status_widget(lb), f"{lb}키: 다시 확인 중...", "#888888", "",
+                                 state=KEY_CHECKING)
+        urls = {lb: self._store_url(lb) for lb in labels}
+
+        def work():
+            results = {}
+            for lb, url in urls.items():
+                try:
+                    results[lb] = register.check_key_status(url)
+                except Exception as e:  # noqa: BLE001 - 확인 실패도 '실패'로 표시
+                    results[lb] = {"ok": False, "reason": register.mask_secrets(str(e)), "short": "연결 실패",
+                                   "state": "conn"}
+
+            def finish():
+                for lb, res in results.items():
+                    pending.discard(lb)
+                    self._apply_key_result(lb, self._store_status_widget(lb), res)
+                on_done()
+            self.root.after(0, finish)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ensure_checked_store_keys(self, proceed, labels: list[str] | None = None, uncheck: bool = True) -> bool:
+        """등록 시작 전 검사(메인 스레드). 대상 저장소(labels, 없으면 체크된 저장소)가 모두 정상(또는 아직 확인 중)이면
+        True(바로 진행). 실패가 있으면 먼저 한 번 다시 확인하고(QA L5 - 미설정이 함께 있어도), 그 뒤 미설정·여전히 실패가
+        있으면 알리고 막는다(uncheck면 체크 해제). 모두 정상이 되면 proceed()를 부른다 - 이때도 지금 호출에는 False.
+        uncheck=False는 [실패 파일 다시 시도](처음 등록의 저장소를 그대로 쓰므로 체크박스는 건드리지 않음)."""
+        checked = labels if labels is not None else \
+            [lb for _k, lb in self._STORE_VAR_LABELS if self._store_var(lb).get()]
+        pending = getattr(self, "_key_recheck_pending", None) or set()
+        if any(lb in pending for lb in checked):
+            # 실패로 표시됐던 키를 다시 확인하는 중(상태는 '확인 중') - 결과가 나오기 전에는 시작하지 않는다
+            self.log("[알림] 저장소 키를 다시 확인하는 중입니다. 잠시 후 다시 시도하세요.")
+            return False
+        not_set = [lb for lb in checked if self._key_state(lb)[0] == KEY_NOT_SET]
+        failed = [lb for lb in checked if self._key_state(lb)[0] == KEY_FAILED]
+        if not failed:
+            if not_set:
+                self._block_for_keys(not_set, uncheck)
+                return False
+            return True
+        self.log(f"[안내] {', '.join(failed)} 저장소 키가 실패로 표시되어 한 번 다시 확인합니다.")
+
+        def done():
+            bad = [lb for lb in checked if self._key_state(lb)[0] in (KEY_FAILED, KEY_NOT_SET)]
+            if bad:
+                self._block_for_keys(bad, uncheck)
+            else:
+                proceed()
+        self._recheck_store_keys(failed, done)
+        return False
+
+    def _block_for_keys(self, labels: list[str], uncheck: bool = True):
+        problems = [(lb, self._key_state_text(*self._key_state(lb))) for lb in labels]
+        if uncheck:
+            for lb in labels:
+                self._store_var(lb).set(False)
+        self.log(f"[알림] 저장소 키를 쓸 수 없어 등록을 시작하지 않았습니다: {', '.join(labels)}"
+                 + (" (체크 해제)" if uncheck else ""))
+        messagebox.showwarning("저장소 키 확인 필요", self._store_key_message(problems, uncheck), parent=self.root)
 
     _APP_UPDATE_POLL_INTERVAL_MS = 60_000  # 실행 중에도 1분마다 새 버전 여부를 다시 확인(사용자 요청)
 
@@ -1981,6 +2175,8 @@ class App:
         ):
             put(line, "step")
         put("문서유형·사업유형이 비어 있으면 등록 전에 확인 창이 뜹니다. 사업명·프로젝트 코드는 선택 항목입니다.\n", "note")
+        put("위쪽 줄에서 키가 '미설정'이거나 실패(✗)로 표시된 저장소를 체크하면 알림이 뜨고 체크가 풀립니다(실패는 한 번 "
+            "다시 확인한 뒤 알림). [설정...] > [Qdrant 저장소]에서 키를 입력한 뒤 다시 체크하세요.\n", "note")
 
         put("2. 파일 등록 (끌어다 놓기 / 선택)\n", "h2")
         picture("usage_03_drop.png")
@@ -1993,6 +2189,10 @@ class App:
             "④ 그림은 문서에 배치된 크기가 페이지(A4) 넓이의 1/3(기본) 이상인 것만 처리합니다. 기준은 [설정...] > "
             "'이미지 처리 모델'에서 바꿉니다(작은 그림·로고는 건너뛰고 "
             "진행 상태 로그에 개수를 남김). 그림 파일을 직접 등록하면 항상 처리합니다.\n",
+            "⑤ '등록 후 원본 삭제(휴지통으로 이동)'를 켜면 등록이 끝난 뒤 놓은 파일·폴더를 휴지통으로 옮깁니다(시작 전에 "
+            "한 번 확인). 옮기는 것은 일반 텍스트(.txt)·마크다운(.md), 그림·개체 없는 .docx, 글자만 있는 .pdf, 빈 파일뿐이며 "
+            "그 밖의 형식은 등록만 하고 원본은 남깁니다. 실패한 파일도 남깁니다. 영구 삭제는 하지 않으며, 휴지통을 "
+            "쓸 수 없는 위치(네트워크·이동식 드라이브 등)는 그대로 둡니다. 등록 한 번이 끝나면 체크가 다시 꺼집니다.\n",
         ):
             put(line, "step")
 
@@ -2008,6 +2208,8 @@ class App:
             "④ 파일별 상태 색: 회색 대기 · 보라 진행 · 초록 완료 · 빨강 실패 · 주황 건너뜀(내용 없음 등). "
             "막대 아래 오른쪽에 상태별 개수, 오른쪽 '진행 상태 / 오류'에 자세한 기록이 남습니다.\n",
             "⑤ [업로드 중지]: 등록하는 동안에만 누를 수 있습니다. 아래 '업로드 중지하기'를 보세요.\n",
+            "⑥ [실패 파일 다시 시도]: 파일등록이 끝난 뒤 실패한 파일이 있으면 켜집니다. 실패한 파일과 중지로 시작하지 않은 "
+            "파일만 처음과 같은 저장소·메타정보로 다시 등록합니다(완료·건너뜀·일부만 저장된 파일은 제외).\n",
         ):
             put(line, "step")
 
@@ -3319,17 +3521,23 @@ class App:
         failed = getattr(paths, "failed", [])
         if failed:
             label.config(text=f"Claude 데스크톱 설정: 일부만 반영됨({len(paths)}곳 반영, {len(failed)}곳 실패 - 진행 로그 참고). "
-                              "Claude 데스크톱 앱을 재시작해야 적용됩니다", fg=ui_theme.WARNING)
+                              "Claude 데스크톱 앱을 완전히 종료(트레이 포함)한 뒤 재시작해야 적용됩니다", fg=ui_theme.WARNING)
             for fpath, freason in failed:
                 self.log(f"[경고] Claude 데스크톱 설정 반영 실패: {fpath} - {freason}")
         else:
-            label.config(text="Claude 데스크톱 설정: ✓ 반영됨 - Claude 데스크톱 앱을 재시작해야 적용됩니다",
+            label.config(text="Claude 데스크톱 설정: ✓ 반영됨 - Claude 데스크톱 앱을 완전히 종료(트레이 포함)한 뒤 재시작해야 적용됩니다",
                          fg=ui_theme.SUCCESS)
-        self.log(f"[안내] 위키 계정을 Claude 데스크톱 설정(MediaWiki)에도 반영했습니다({len(paths)}개 경로). "
-                 "Claude 데스크톱 앱을 재시작해야 적용됩니다.")
+        self.log(f"[안내] 위키 계정을 Claude 데스크톱 설정(MediaWiki)에도 반영했습니다({len(paths)}개 경로: "
+                 f"{', '.join(mcp_config_helper.describe_saved_paths(paths))}).")
+        self.log("[안내] " + mcp_config_helper.restart_notice())
         widgets = getattr(self, "mcp_cfg_widgets", {}).get("mediawiki")
         if widgets and widgets.get("shared_info") is not None and widgets["shared_info"].winfo_exists():
             widgets["shared_info"].config(text=self._mediawiki_shared_text())
+            if widgets.get("exe_status") is not None and widgets["exe_status"].winfo_exists():
+                # 4.5.0: 예전 위치에만 있던 블록이 이번 저장으로 Claude 앱이 읽는 파일에도 들어감
+                text, color = self._mcp_status_text(
+                    mcp_config_helper.server_config_location("mediawiki"), True, "exe")
+                widgets["exe_status"].config(text=text, fg=color)
 
     def _mcp_check_job(self, server_key: str, values: dict, exe_path: str):
         cc = connection_checks
@@ -3381,10 +3589,16 @@ class App:
                           values=sig_values, force=force, prefix="연결: ")
 
     @staticmethod
-    def _mcp_status_text(is_saved: bool, has_value: bool, kind: str) -> tuple[str, str]:
+    def _mcp_status_text(is_saved, has_value: bool, kind: str) -> tuple[str, str]:
         """입력칸에 보이는 값이 실제로 claude_desktop_config.json에 저장된 값인지, 아니면
         자동탐지/기본값이라 아직 저장 전인지 구분해서 보여줄 (문구, 색상)을 만든다.
-        명시적 사용자 요청: "(예: '자동탐지됨 - 저장 필요' / '저장됨')를 추가해"."""
+        명시적 사용자 요청: "(예: '자동탐지됨 - 저장 필요' / '저장됨')를 추가해".
+        4.5.0: is_saved에 mcp_config_helper.server_config_location() 값도 받는다 - "legacy"(예전 위치에만 저장됨,
+        새 Claude 앱은 못 읽음)는 "저장됨"으로 보이지 않게 따로 표시, "none"/"error"는 저장 안 됨으로 본다."""
+        if is_saved == "legacy":
+            return "예전 위치에만 저장됨 - Claude 앱이 읽는 파일에 다시 저장 필요", "#e67e22"
+        if is_saved in ("none", "error"):
+            is_saved = False
         if is_saved:
             return "✓ 저장됨", "#2e7d32"
         if has_value:
@@ -3402,6 +3616,8 @@ class App:
         template = mcp_config_helper.SERVER_TEMPLATES[server_key]
         existing = mcp_config_helper.get_existing_server_config(server_key)
         existing_env = existing.get("env", {})
+        # 4.5.0: 블록이 Claude 앱이 읽는 파일(Claude-Data)에 있는지, 예전 위치에만 있는지
+        location = mcp_config_helper.server_config_location(server_key) if existing else "none"
 
         box = tk.LabelFrame(parent, text=template["label"])
         box.pack(fill="x", padx=5, pady=(0, 8))
@@ -3426,7 +3642,7 @@ class App:
             # 아니라 그 아래 별도 줄에 둔다(같은 줄에 넣었더니 창 오른쪽으로 잘려 보이던 문제).
             exe_status = tk.Label(box, anchor="w", font=(KOREAN_FONT, 8))
             exe_status.pack(fill="x", padx=5, pady=(0, 4))
-            text, color = self._mcp_status_text(bool(existing_exe), bool(default_exe), "exe")
+            text, color = self._mcp_status_text(location if existing_exe else False, bool(default_exe), "exe")
             exe_status.config(text=text, fg=color)
             widgets["exe_entry"] = exe_entry
             widgets["exe_status"] = exe_status
@@ -3490,7 +3706,8 @@ class App:
             # 넘기지 않게 한다.
             status_label = tk.Label(box, anchor="w", font=(KOREAN_FONT, 8))
             status_label.pack(fill="x", padx=5, pady=(0, 2))
-            text, color = self._mcp_status_text(bool(existing_value), bool(existing_value or default_value), "field")
+            text, color = self._mcp_status_text(location if existing_value else False,
+                                                bool(existing_value or default_value), "field")
             status_label.config(text=text, fg=color)
             widgets["field_status"][env_key] = status_label
 
@@ -3573,10 +3790,14 @@ class App:
 
         for fpath, freason in getattr(saved_paths, "failed", []):  # 4.3.0: 경로별 결과
             self.log(f"[경고] {template['label']} MCP 설정을 이 경로에는 저장하지 못했습니다: {fpath} - {freason}")
-        paths_text = ", ".join(str(p) for p in saved_paths)
-        self.log(
-            f"[안내] {template['label']} MCP 설정을 저장했습니다 ({len(saved_paths)}개 경로: {paths_text}). "
-            "Claude 데스크톱 앱을 재시작해야 적용됩니다."
+        described = mcp_config_helper.describe_saved_paths(saved_paths)
+        self.log(f"[안내] {template['label']} MCP 설정을 저장했습니다 ({len(saved_paths)}개 경로: {', '.join(described)}).")
+        self.log("[안내] " + mcp_config_helper.restart_notice())
+        messagebox.showinfo(
+            "MCP 설정 저장됨",
+            f"{template['label']} 설정을 저장했습니다.\n\n저장한 파일:\n" + "\n".join(f"• {p}" for p in described)
+            + "\n\n" + mcp_config_helper.restart_notice(),
+            parent=self.root,
         )
         self._check_mcp_section(server_key)  # 4.3.0: 저장 직후 연결 확인(같은 값이면 지난 결과만 표시)
 
@@ -3879,9 +4100,30 @@ class App:
         if not personal and not shared and not proposal:
             self.log("[알림] 저장소를 하나 이상 체크하세요.")
             return
+        # 4.5.0: 체크한 저장소 키가 미설정·실패면 막는다(실패는 한 번 다시 확인 후 정상이면 이어서 진행)
+        if not self._ensure_checked_store_keys(lambda: self.start_registration(paths)):
+            return
+        personal, shared, proposal = self.current_store_flags()
+        if not personal and not shared and not proposal:
+            return
         doc_meta = self._confirm_doc_meta()
         if doc_meta is None:
             return
+        trash_originals = self._confirm_trash_originals(paths) if self.trash_originals_var.get() else False
+        if trash_originals is None:
+            self.log("[알림] 등록을 취소했습니다(원본 휴지통 이동 확인에서 취소).")
+            return
+        self._record_doc_meta_use(doc_meta)
+        # tkinter 변수는 메인 스레드에서 읽고, 백그라운드 스레드에는 순수 값만 넘긴다
+        self._launch_registration(paths, self.process_images_var.get(), personal, shared, proposal, doc_meta,
+                                  trash_originals)
+
+    def _launch_registration(self, paths, process_images, personal, shared, proposal, doc_meta, trash_originals,
+                             is_retry: bool = False):
+        """새 파일등록 시작(일반 등록과 [실패 파일 다시 시도] 공통, 메인 스레드)."""
+        self._clear_retry_state()  # 4.5.0: 새 등록이 시작되면 지난 실패 목록은 버린다
+        self._main_hwnd = self._top_level_hwnd()  # 4.5.0(QA L3): 휴지통 경고 창이 메인 창 뒤에 숨지 않게
+        self.trash_originals_check.config(state="disabled")  # 등록 중에는 바꾸지 못하게(끝나면 꺼진 채로 다시 켬)
         self.busy = True
         self.set_status("처리 중")
         self.progress_bar["value"] = 0
@@ -3890,15 +4132,251 @@ class App:
         self.unit_progress_label.config(text="")
         self._registration_start_time = time.time()
         self._registration_running = True
-        self._record_doc_meta_use(doc_meta)
         stop_event = self._new_upload_stop_event()
         self._tick_elapsed_time()
-        # tkinter 변수는 메인 스레드에서 읽고, 백그라운드 스레드에는 순수 값만 넘긴다
-        process_images = self.process_images_var.get()
         threading.Thread(
             target=self.run_registration,
-            args=(paths, process_images, personal, shared, proposal, doc_meta, stop_event), daemon=True,
+            args=(paths, process_images, personal, shared, proposal, doc_meta, stop_event, trash_originals, is_retry),
+            daemon=True,
         ).start()
+
+    # ------------------------------------------------------------------
+    # 4.5.0: [실패 파일 다시 시도]
+    # ------------------------------------------------------------------
+    RETRY_BUTTON_TEXT = "실패 파일 다시 시도"
+
+    def _top_level_hwnd(self):
+        """Windows 메인 창(최상위) 핸들 - 다른 OS·실패면 None. 새 창을 만들지 않는다."""
+        if sys.platform != "win32":
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+            get_parent = ctypes.windll.user32.GetParent
+            get_parent.argtypes = [wintypes.HWND]
+            get_parent.restype = ctypes.c_void_p  # 64비트 핸들이 잘리지 않게(QA L-a)
+            return get_parent(self.root.winfo_id()) or None
+        except Exception:  # noqa: BLE001
+            return None
+
+    # 4.5.0(QA L4): busy(다른 작업 - 위키 업로드·삭제 등 포함)가 바뀔 때마다 [실패 파일 다시 시도] 상태를 맞춘다.
+    @property
+    def busy(self) -> bool:
+        return getattr(self, "_busy", False)
+
+    @busy.setter
+    def busy(self, value: bool):
+        self._busy = bool(value)
+        root = getattr(self, "root", None)
+        if root is not None:
+            try:
+                root.after(0, self._refresh_retry_button)  # 작업 스레드에서 바뀌어도 화면은 메인 스레드에서
+            except (tk.TclError, RuntimeError):
+                pass
+
+    def _refresh_retry_button(self):
+        """다시 시도할 파일이 있고 다른 작업 중이 아닐 때만 켠다."""
+        button = getattr(self, "retry_failed_button", None)
+        if button is None:
+            return
+        state = getattr(self, "_retry_state", None)
+        try:
+            if state and not self.busy:
+                button.config(state="normal", text=f"{self.RETRY_BUTTON_TEXT} ({len(state['files'])})")
+            elif state:
+                button.config(state="disabled", text=f"{self.RETRY_BUTTON_TEXT} ({len(state['files'])})")
+            else:
+                button.config(state="disabled", text=self.RETRY_BUTTON_TEXT)
+        except tk.TclError:
+            pass
+
+    def _clear_retry_state(self):
+        self._retry_state = None
+        self._refresh_retry_button()
+
+    def _set_retry_state(self, state: dict | None, event: threading.Event | None = None):
+        """등록이 끝난 뒤(메인 스레드) 다시 시도할 파일이 있으면 버튼을 켠다(busy가 풀린 뒤에만 켜짐 - busy setter가 다시
+        맞춤). event = 끝난 작업의 중지 신호(세대 표시) - 그사이 새 등록이 시작됐으면(다른 신호) 무시."""
+        if event is not None and event is not self._registration_stop_event:
+            return
+        self._retry_state = state if state and state.get("files") else None
+        self._refresh_retry_button()
+
+    def retry_failed_files(self):
+        state = self._retry_state
+        if self.busy:
+            self.log("[알림] 이미 처리 중입니다. 완료 후 다시 시도하세요.")
+            return
+        if not state or not state.get("files"):
+            return
+        # 4.5.0(QA L4): 일반 등록과 같은 저장소 키 검사(처음 등록의 저장소 기준, 체크박스는 건드리지 않음)
+        labels = [lb for flag, lb in zip(state["stores"], ("개인", "공용", "전략기획실")) if flag]
+        if not self._ensure_checked_store_keys(self.retry_failed_files, labels=labels, uncheck=False):
+            return
+        state = self._retry_state
+        if not state or self.busy:
+            return
+        files = [Path(f) for f in state["files"] if Path(f).exists()]
+        missing = len(state["files"]) - len(files)
+        if missing:
+            self.log(f"[안내] 다시 시도할 파일 중 {missing}개는 원래 위치에 없어 제외합니다.")
+        if not files:
+            self.log("[알림] 다시 시도할 파일이 원래 위치에 없습니다.")
+            self._clear_retry_state()
+            return
+        personal, shared, proposal = state["stores"]
+        stores = [lb for flag, lb in ((personal, "개인"), (shared, "공용"), (proposal, "전략기획실")) if flag]
+        self.log(f"[다시 시도] 실패한 파일 {len(files)}개를 처음과 같은 저장소({', '.join(stores)})·같은 메타정보로 "
+                 f"다시 등록합니다: {source_trash._names(files, 20)}")
+        if state.get("trash"):
+            self.log("[다시 시도] 처음 등록 때 '등록 후 원본 휴지통 이동'을 켰으므로, 이번에 성공한 파일은 끝난 뒤 "
+                     "같은 안전 규칙으로 휴지통으로 옮깁니다(시작 때 확인을 받았으므로 다시 묻지 않음).")
+        self._launch_registration(files, state["process_images"], personal, shared, proposal, state["doc_meta"],
+                                  bool(state.get("trash")), is_retry=True)
+
+    @staticmethod
+    def build_retry_state(paths, run_report: dict, aborted: bool, stores: tuple, doc_meta, process_images: bool,
+                          trash: bool) -> tuple[dict | None, list[str]]:
+        """끝난 등록 결과 -> (다시 시도 상태 또는 None, 로그 문구). 작업 스레드에서 호출(순수 함수).
+        - 대상: 등록 실패 + 업로드 중지·오류 중단으로 시작 안 함(또는 시작했지만 저장된 것 없이 중지). 결정: 중지로
+          처리되지 않은 파일도 "끝내지 못한 파일"이라 함께 넣는다(이미 끝난 파일은 넣지 않음 - 중복 저장 방지).
+        - 제외: 완료, 빈 파일, 건너뜀(지원 안 함·이미지 처리 꺼짐), 글자를 뽑지 못함, 일부만 저장(다시 보내면 중복).
+        - 세션 연결 단계에서 중단돼 파일 목록을 만들기 전이면, 놓은 항목에서 같은 기준으로 목록을 만든다."""
+        report = dict(run_report or {})
+        if not report.get("files") and aborted:
+            report["files"] = register.collect_target_files(list(paths), verbose=False)
+        status, _ok = source_trash.summarize_run(report, register.classify_outcome)
+        retry, partial = source_trash.retry_candidates(report.get("files") or [], status)
+        lines = []
+        not_run = [f for f in retry if status.get(source_trash._key(f)) == source_trash.FILE_NOT_RUN]
+        if retry:
+            lines.append(f"[안내] 실패한 파일 {len(retry) - len(not_run)}개"
+                         + (f", 중지·중단으로 처리하지 못한 파일 {len(not_run)}개" if not_run else "")
+                         + "는 [실패 파일 다시 시도]로 같은 저장소·메타정보로 다시 등록할 수 있습니다.")
+        if partial:
+            lines.append(f"[안내] 일부만 저장된 파일 {len(partial)}개는 다시 보내면 중복되므로 [실패 파일 다시 시도] 대상에서 "
+                         f"뺐습니다: {source_trash._names(partial, 20)} - 필요하면 '벡터저장소 파일 단위삭제' 후 다시 등록하세요.")
+        if not retry:
+            return None, lines
+        return {"files": retry, "stores": tuple(stores), "doc_meta": doc_meta, "process_images": process_images,
+                "trash": bool(trash)}, lines
+
+    # ------------------------------------------------------------------
+    # 4.5.0: 등록 후 원본 휴지통 이동
+    # ------------------------------------------------------------------
+    TRASH_LIST_MAX = 10
+
+    def _confirm_trash_originals(self, paths: list[Path]):
+        """시작 전 한 번 확인(표준 messagebox - 새 창·grab·focus_force 없음, macOS 포커스 문제 대응).
+        True = 등록 후 휴지통 이동, False = 등록만(원본 유지), None = 등록 안 함.
+        4.5.0(QA M1): 대상 확인 중 오류가 나도 등록은 막지 않는다 - 이번에는 원본을 옮기지 않고 등록만 한다."""
+        try:
+            return self._confirm_trash_originals_inner(paths)
+        except Exception as e:  # noqa: BLE001
+            app_logger.exception("원본 휴지통 이동 확인 중 오류")
+            msg = (f"원본 휴지통 이동 대상을 확인하지 못했습니다({type(e).__name__}).\n\n이번 등록은 그대로 진행하지만 "
+                   "원본은 휴지통으로 옮기지 않습니다.")
+            self.log("[휴지통] " + msg.replace("\n\n", " "))
+            try:  # 4.5.0(QA L-c): 로그만이 아니라 화면에도 알린다(표준 messagebox)
+                messagebox.showwarning("원본 휴지통 이동 안 함", msg, parent=self.root)
+            except Exception:  # noqa: BLE001
+                pass
+            return False
+
+    def _confirm_trash_originals_inner(self, paths: list[Path]):
+        protected = self._trash_protected()
+        n_files = source_trash.count_files(paths)
+        by_ext = source_trash.count_by_ext(paths, nonempty_only=True)  # 0바이트 파일은 옮기므로 '남길 파일'에서 뺌
+        kept_by_ext = sorted(((ext, n) for ext, n in by_ext.items() if ext not in source_trash.TRASH_WHITELIST_EXTS),
+                             key=lambda x: -x[1])
+        n_kept = sum(n for _e, n in kept_by_ext)
+        lines, refused = [], []
+        for p in paths[:self.TRASH_LIST_MAX]:
+            lines.append(f"• {p}")
+        if len(paths) > self.TRASH_LIST_MAX:
+            lines.append(f"  외 {len(paths) - self.TRASH_LIST_MAX}개")
+        for p in paths:
+            why = source_trash.refuse_reason(p, protected)
+            if why:
+                refused.append(f"• {p.name or p}: {why}")
+        text = (f"등록이 끝나면 아래 원본 중 옮겨도 되는 파일만 휴지통으로 옮깁니다.\n\n대상 {len(paths)}개 항목"
+                f"(파일 {n_files}개):\n" + "\n".join(lines)
+                + "\n\n• 휴지통으로 옮기는 것은 다음뿐입니다: 일반 텍스트(.txt)·마크다운(.md), 그림·차트·개체가 없는 "
+                  ".docx, 모든 쪽에 글자만 있는 .pdf(그림·주석·입력란·링크·첨부·암호 없음, 깨진 글자층 아님), 빈 파일(0바이트)."
+                  "\n• 그 밖의 형식(.pptx·.xlsx·.hwp·.hwpx·.doc·.ppt·.html·그림 파일 등)은 등록만 하고 원본은 남깁니다."
+                  "\n• 위 형식이라도 등록에 실패했거나 처리되지 않은 파일, 일부만 저장된 파일, 글자를 뽑지 못한 파일, 문자 "
+                  "인코딩을 정확히 알 수 없는 파일은 남깁니다([실패 파일 다시 시도]로 성공하면 그때 같은 기준으로 옮김)."
+                  "\n• 옮길 수 없는 파일이 든 폴더는 그대로 두고 옮겨도 되는 파일만 하나씩 옮깁니다. 폴더는 모든 파일을 "
+                  "옮길 수 있을 때만 통째로 옮깁니다."
+                  "\n• 휴지통으로 옮긴 원본은 '내 개인 저장소'의 [파일 위치]로 열 수 없습니다(휴지통에서 복원하면 다시 열림)."
+                  "\n• 영구 삭제는 하지 않습니다. 휴지통을 쓸 수 없는 위치(네트워크·이동식 드라이브, 휴지통 끔, 너무 큰 항목)는 "
+                  "그대로 둡니다."
+                  "\n• 업로드 중지·오류 중단·하나도 등록되지 않으면 아무것도 옮기지 않습니다.")
+        if n_kept:
+            shown = ", ".join(f"{ext} {n}개" for ext, n in kept_by_ext[:8])
+            if len(kept_by_ext) > 8:
+                shown += f" 외 {len(kept_by_ext) - 8}종"
+            text += f"\n\n형식 때문에 원본을 남길 파일 약 {n_kept}개: {shown}"
+        if refused:
+            text += "\n\n다음 항목은 옮기지 않습니다:\n" + "\n".join(refused[:self.TRASH_LIST_MAX])
+            if len(refused) > self.TRASH_LIST_MAX:
+                text += f"\n  외 {len(refused) - self.TRASH_LIST_MAX}개"
+        text += ("\n\n예: 등록한 뒤 원본을 휴지통으로 옮김\n아니요: 등록만 하고 원본은 그대로 둠\n취소: 등록하지 않음")
+        answer = messagebox.askyesnocancel("등록 후 원본 휴지통 이동", text, icon="warning", default="cancel",
+                                           parent=self.root)
+        if answer is None:
+            return None
+        if not answer:
+            self.log("[안내] 이번 등록은 원본을 휴지통으로 옮기지 않습니다(확인 창에서 '아니요').")
+        return bool(answer)
+
+    @staticmethod
+    def _trash_protected() -> "source_trash.Protected":
+        frozen = getattr(sys, "frozen", False)
+        exe_dir = None
+        if frozen:
+            exe = Path(sys.executable).resolve()
+            exe_dir = exe.parents[2] if (exe.parent.name == "MacOS" and exe.parent.parent.name == "Contents") \
+                else exe.parent
+        return source_trash.default_protected(
+            app_dir=register.SCRIPT_DIR,
+            data_dirs=[register.DEFAULT_INCOMING_DIR, register.IMAGES_DIR, register.EXTRACTED_TEXT_DIR],
+            exe_dir=exe_dir, source_dir=None if frozen else Path(__file__).resolve().parent,
+        )
+
+    def _trash_after_run(self, paths: list[Path], run_report: dict, aborted: bool,
+                         stop_event: threading.Event | None):
+        """작업 스레드에서 등록이 끝난 직후 호출(아직 busy). 중지·오류 중단·성공 0개면 아무것도 옮기지 않는다."""
+        stopped = bool(run_report.get("stopped")) or (stop_event is not None and stop_event.is_set())
+        completed = run_report.get("completed") is True
+        status, ok_count = source_trash.summarize_run(run_report, register.classify_outcome)
+        skip = source_trash.decide_skip_all(stopped, aborted or not completed, ok_count,
+                                            run_report.get("stores_missing") or ())
+        if skip:
+            self.log("[휴지통] " + skip)
+            return
+        self.log("[휴지통] 등록이 끝나 원본을 휴지통으로 옮깁니다...")
+
+        def on_start(n):
+            # 4.5.0(QA L3): 옮기는 동안 화면이 멈춘 것처럼 보이지 않게
+            self.log(f"[휴지통] {n}개 항목을 휴지통으로 옮기는 중... (이때부터는 [업로드 중지]가 적용되지 않습니다)")
+            self.root.after(0, lambda: setattr(self, "_status_base", f"휴지통 이동 중({n}개)"))
+
+        lines = source_trash.trash_after_registration(paths, run_report.get("files") or [], status,
+                                                      self._trash_protected(), hwnd=getattr(self, "_main_hwnd", None),
+                                                      on_start=on_start)
+        for line in lines:
+            self.log(line)
+        if stop_event is not None and stop_event.is_set():
+            self.log("[휴지통] 휴지통 이동이 시작된 뒤 [업로드 중지]를 눌러 중지는 적용되지 않았습니다(결과는 위와 같음).")
+
+    def _reset_trash_check(self):
+        """등록 한 번이 끝나면 체크를 끄고 다시 누를 수 있게(메인 스레드)."""
+        try:
+            self.trash_originals_var.set(False)
+            self.trash_originals_check.config(state="normal")
+        except tk.TclError:
+            pass
 
     STOP_BUTTON_TEXT = "업로드 중지"
     STOP_BUTTON_STOPPING_TEXT = "중지하는 중…"
@@ -3914,6 +4392,7 @@ class App:
         self._registration_stop_event = threading.Event()
         self._registration_running = True
         self.stop_registration_button.config(state="normal", text=self.STOP_BUTTON_TEXT)
+        self._clear_retry_state()  # 4.5.0: 새 등록(파일·텍스트)이 시작되면 [실패 파일 다시 시도] 초기화
         return self._registration_stop_event
 
     def _reset_stop_button(self, event: threading.Event | None = None):
@@ -4088,28 +4567,54 @@ class App:
 
     def run_registration(
         self, paths: list[Path], process_images: bool, personal: bool, shared: bool, proposal: bool,
-        doc_meta: dict | None = None, stop_event: threading.Event | None = None,
+        doc_meta: dict | None = None, stop_event: threading.Event | None = None, trash_originals: bool = False,
+        is_retry: bool = False,
     ):
+        """is_retry(4.5.0): [실패 파일 다시 시도]로 시작한 등록(paths = 다시 보낼 파일 목록). 동작은 같고 로그만 구분."""
         register.PROCESS_IMAGES = process_images
+        if is_retry:
+            self.log(f"[다시 시도] 파일 {len(paths)}개 등록 시작")
         old_stdout, old_stderr = sys.stdout, sys.stderr
         writer = QueueWriter(self.msg_queue)
         sys.stdout = writer
         sys.stderr = writer
+        run_report: dict = {}
+        aborted = False
         try:
             self.log(f"이미지 처리: {'켜짐' if process_images else '꺼짐 (텍스트만 등록)'}")
             asyncio.run(
                 register.main(
                     paths, progress_callback=self.progress_queue.put,
                     personal=personal, shared=shared, proposal=proposal,
-                    stop_event=stop_event, doc_meta=doc_meta,
+                    stop_event=stop_event, doc_meta=doc_meta, run_report=run_report,
                 )
             )
         except Exception as e:
+            aborted = True
             self.log(f"[오류] {register.describe_exception(e)}")
             app_logger.exception("파일등록 실패(세션 설정 등 파일 루프 바깥 단계)")
         finally:
             sys.stdout = old_stdout
             sys.stderr = old_stderr
+            if trash_originals:
+                try:
+                    self._trash_after_run(paths, run_report, aborted, stop_event)
+                except Exception:  # noqa: BLE001 - 등록 결과는 이미 끝남, 휴지통 단계 오류만 알림
+                    app_logger.exception("원본 휴지통 이동 중 오류")
+                    self.log("[휴지통] 오류로 휴지통 이동을 마치지 못했습니다(남은 원본은 그대로 있음 - 위 기록 참고).")
+            # 4.5.0: [실패 파일 다시 시도] 대상(실패 + 중지·중단으로 시작 안 함). 휴지통 설정도 함께 기억해, 다시 시도로
+            # 성공한 파일은 그때 같은 규칙으로 옮긴다.
+            retry_state = None
+            try:
+                retry_state, retry_lines = self.build_retry_state(
+                    paths, run_report, aborted, (personal, shared, proposal), doc_meta, process_images,
+                    trash_originals)
+                for line in retry_lines:
+                    self.log(line)
+            except Exception:  # noqa: BLE001 - 다시 시도 목록을 못 만들어도 등록 결과에는 영향 없음
+                app_logger.exception("실패 파일 목록 정리 중 오류")
+            self.root.after(0, self._set_retry_state, retry_state, stop_event)
+            self.root.after(0, self._reset_trash_check)
             self._registration_running = False  # busy보다 먼저 - 새 업로드의 값을 뒤늦게 덮지 않게
             self.busy = False
             self.root.after(0, lambda: self.status_label.config(text="● 대기 중", fg="#555555"))
@@ -4133,6 +4638,12 @@ class App:
         personal, shared, proposal = self.current_store_flags()
         if not personal and not shared and not proposal:
             self.log("[알림] 저장소를 하나 이상 체크하세요.")
+            return
+        # 4.5.0: 체크한 저장소 키가 미설정·실패면 막는다(파일등록과 같은 기준)
+        if not self._ensure_checked_store_keys(self.start_pasted_registration):
+            return
+        personal, shared, proposal = self.current_store_flags()
+        if not personal and not shared and not proposal:
             return
         title = self.paste_title_entry.get().strip()
         if not title:

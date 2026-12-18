@@ -34,30 +34,54 @@ MANIFEST_URL = "https://raw.githubusercontent.com/yuseungil-a11y/qdrant_rag/main
 RAW_BASE_URL = "https://raw.githubusercontent.com/yuseungil-a11y/qdrant_rag/main/"
 
 
+CONFIG_FILE_NAME = "claude_desktop_config.json"
+
+
 def find_claude_config_path() -> Path:
-    """Claude 데스크톱 앱의 claude_desktop_config.json 표준 경로 (OS별). 저장은 이 경로
-    하나만이 아니라 find_claude_config_paths()의 모든 후보에 함께 하므로, 이 함수는
-    "읽기 우선 순위 1번"이나 로그 표시용으로만 쓴다."""
-    if sys.platform == "win32":
-        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        return Path(appdata) / "Claude" / "claude_desktop_config.json"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
-    return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
+    """읽기 우선 순위 1번 경로(로그 표시용). 저장은 find_claude_config_paths()의 모든 후보에 함께 한다.
+    4.5.0: Windows에서 Claude-Data 폴더가 있으면 그쪽이 1번이다(새 Claude 데스크톱 앱이 실제로 읽는 파일)."""
+    return find_claude_config_paths()[0]
+
+
+def _claude_data_paths(localappdata: str) -> list[Path]:
+    """4.5.0: 새 Claude 데스크톱 앱(Store 패키지 19.x 이후)은 설정을 %LOCALAPPDATA%\\Claude-Data\\claude_<id>\\
+    claude_desktop_config.json에 두고 읽는다(그 폴더의 README.txt: %APPDATA%\\Claude 쪽 파일은 예전(legacy) 파일).
+    claude_* 폴더가 있으면 파일이 아직 없어도 후보로 넣는다(저장할 때 새로 만듦). 폴더가 여러 개면 파일이 있는 것 중
+    최근에 바뀐 것을 먼저, 그다음 파일이 없는 폴더(이름순)."""
+    base = Path(localappdata) / "Claude-Data"
+    if not base.is_dir():
+        return []
+    existing, missing = [], []
+    for folder in sorted(base.glob("claude_*")):
+        if not folder.is_dir():
+            continue
+        candidate = folder / CONFIG_FILE_NAME
+        try:
+            existing.append((candidate.stat().st_mtime, candidate)) if candidate.is_file() else missing.append(candidate)
+        except OSError:
+            missing.append(candidate)
+    existing.sort(key=lambda item: -item[0])
+    return [p for _m, p in existing] + missing
 
 
 def find_claude_config_paths() -> list[Path]:
     """Claude 데스크톱 앱이 실제로 읽어들일 수 있는 claude_desktop_config.json 후보 경로
-    전부. Windows Store 패키지형 설치는 AppData\\Local\\Packages\\Claude_*\\LocalCache\\
+    전부(앞쪽일수록 읽기 우선). Windows Store 패키지형 설치는 AppData\\Local\\Packages\\Claude_*\\LocalCache\\
     Roaming\\Claude에도 같은 이름의 파일이 있는데, PC에 따라 이게 표준 %APPDATA%\\Claude
     경로와 하드링크로 같은 파일이기도 하고(확인된 사례 있음), 완전히 별도의 파일이기도
     하다(2026-09-05 실사용 중 발견 - 설정 화면에서 "저장됨"으로 나왔는데 실제로 사용자가
     확인한 Packages 쪽 파일은 그대로였음). 어느 쪽인지 매번 확실히 알 방법이 없으므로,
-    존재하는 후보 모두에 저장해서 안전하게 동기화한다."""
+    존재하는 후보 모두에 저장해서 안전하게 동기화한다.
+    4.5.0: 새 Claude 데스크톱 앱이 읽는 %LOCALAPPDATA%\\Claude-Data\\claude_*\\ 파일을 맨 앞(읽기 1순위)에 넣는다 -
+    예전에는 이 파일을 몰라 'MCP 연동' 탭에서 저장해도 앱에는 "추가된 서버가 없습니다"로 나왔다.
+    macOS는 같은 변화가 있는지 확인하지 못해(근거 없음) 예전 경로 그대로 둔다."""
     if sys.platform == "win32":
         appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         localappdata = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        paths = [Path(appdata) / "Claude" / "claude_desktop_config.json"]
+        paths = _claude_data_paths(localappdata)
+        legacy = Path(appdata) / "Claude" / CONFIG_FILE_NAME
+        if legacy not in paths:
+            paths.append(legacy)
         packages_dir = Path(localappdata) / "Packages"
         if packages_dir.is_dir():
             for pkg in packages_dir.glob("Claude_*"):
@@ -149,18 +173,63 @@ SERVER_TEMPLATES: dict[str, dict] = {
 }
 
 
+def _read_config_file(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("최상위가 객체가 아님")
+    return data
+
+
+def _load_with_sources() -> tuple[dict, dict[str, Path], Path]:
+    """(설정 dict, 서버 이름 -> 그 블록을 읽어 온 파일, 읽기 1순위 경로).
+    4.5.0: 서버 블록마다 앞쪽 후보(Claude-Data 우선)에서 찾고, 없으면 뒤쪽(예전 %APPDATA%\\Claude, Packages) 값을 쓴다 -
+    예전 위치에만 블록이 있던 PC에서도 입력칸이 비지 않고, 위키 저장이 "블록 없음"으로 오인하지 않게.
+    최상위 다른 키는 1순위 파일 것(없으면 처음 읽은 파일 것). 1순위로 쓰는 첫 번째 '있는' 파일을 읽지 못하면
+    RuntimeError(설정 없음으로 오인하지 않게, QA L-d). 그 뒤쪽 후보가 깨져 있으면 그 파일만 건너뛴다."""
+    paths = find_claude_config_paths()
+    primary = paths[0]
+    base: dict | None = None
+    servers: dict = {}
+    sources: dict[str, Path] = {}
+    for path in paths:
+        if not path.exists():
+            continue
+        try:
+            data = _read_config_file(path)
+        except Exception as e:
+            if base is None:
+                # 메시지에 파일 내용은 넣지 않는다(키가 들어 있을 수 있음) - 예외 종류와 위치만
+                raise RuntimeError(f"{path} 읽기 실패: {type(e).__name__}") from None
+            continue
+        if base is None:
+            base = dict(data)
+        file_servers = data.get("mcpServers")
+        if isinstance(file_servers, dict):
+            for key, block in file_servers.items():
+                if key not in servers and isinstance(block, dict):
+                    servers[key] = block
+                    sources[key] = path
+    result = base if base is not None else {}
+    result["mcpServers"] = servers
+    return result, sources, primary
+
+
 def load_claude_config() -> dict:
-    """존재하는 후보 경로 중 첫 번째(표준 %APPDATA% 우선)를 읽는다. 두 후보가 서로 다른
-    내용이라 해도, GUI 입력칸을 채우는 용도로는 표준 경로 쪽을 기준으로 삼는다 - 실제
-    저장은 항상 모든 후보에 함께 하므로(save_server_config), 이 프로그램으로 한 번이라도
-    저장한 뒤에는 둘 다 같은 내용이 된다."""
-    for path in find_claude_config_paths():
-        if path.exists():
-            try:
-                return json.loads(path.read_text(encoding="utf-8"))
-            except Exception as e:
-                raise RuntimeError(f"{path} 읽기 실패: {e}")
-    return {"mcpServers": {}}
+    """claude_desktop_config.json 읽기(GUI 입력칸 채우기·상태 표시용). 4.5.0부터 Claude-Data 파일 우선, 서버 블록이
+    거기 없으면 예전 위치 값으로 대신한다(_load_with_sources). 저장은 항상 모든 후보에 함께 한다(save_server_config)."""
+    return _load_with_sources()[0]
+
+
+def server_config_location(server_key: str) -> str:
+    """4.5.0: 이 서버 블록이 어디에 있는지 - "primary"(Claude 앱이 읽는 1순위 파일에 있음) / "legacy"(예전 위치에만
+    있음 - 다시 저장해야 앱에 보임) / "none"(없음) / "error"(1순위 파일을 읽지 못함)."""
+    try:
+        data, sources, primary = _load_with_sources()
+    except RuntimeError:
+        return "error"
+    if server_key not in data["mcpServers"]:
+        return "none"
+    return "primary" if sources.get(server_key) == primary else "legacy"
 
 
 def resolve_exe_path(server_key: str) -> str | None:
@@ -182,6 +251,30 @@ def get_existing_server_config(server_key: str) -> dict:
     except RuntimeError:
         return {}
     return data.get("mcpServers", {}).get(server_key, {})
+
+
+def restart_notice() -> str:
+    """4.5.0: 저장 뒤 안내 - Claude 데스크톱 앱은 시작할 때만 설정 파일을 읽고, 창을 닫아도 트레이에 남아 있다."""
+    if sys.platform == "darwin":
+        return ("Claude 데스크톱 앱은 시작할 때만 이 설정을 읽습니다. 창만 닫지 말고 Claude 메뉴 > 종료(⌘Q)로 "
+                "완전히 끝낸 뒤 다시 실행하세요.")
+    return ("Claude 데스크톱 앱은 시작할 때만 이 설정을 읽습니다. 창만 닫으면 트레이(작업 표시줄 오른쪽 아래)에 남아 있으니, "
+            "트레이 아이콘 오른쪽 클릭 > 종료(또는 작업 관리자에서 Claude 끝내기)로 완전히 끝낸 뒤 다시 실행하세요.")
+
+
+def describe_saved_paths(paths) -> list[str]:
+    """저장한 경로 목록을 표시용 문구 목록으로(어느 파일이 새 앱이 읽는 파일인지 표시). 값은 넣지 않는다."""
+    has_data = any("Claude-Data" in str(p) for p in paths)
+    parts = []
+    for p in paths:
+        if "Claude-Data" in str(p):
+            tag = " (새 Claude 앱이 읽는 파일)"
+        elif has_data:
+            tag = " (예전 위치)"
+        else:
+            tag = ""
+        parts.append(f"{p}{tag}")
+    return parts
 
 
 class SaveResult(list):
@@ -224,8 +317,16 @@ def save_server_config(server_key: str, field_values: dict[str, str], exe_path: 
     블록이 지워졌다 - 이제 경로마다 그 파일을 따로 읽어 이 블록만 병합하고, 저장 전에 <파일>.bak으로 백업한 뒤 같은
     폴더의 임시 파일에 써서 os.replace로 원자적으로 바꾼다. 읽을 수 없는(깨진) 파일은 건드리지 않고 failed에 남긴다.
     파일이 아직 없는 후보 경로(Packages\Claude_* 폴더가 있는 경우)에는 기존처럼 새로 만든다.
-    반환: 저장 성공 경로 목록(SaveResult, .failed에 실패 경로와 사유). 모든 경로가 실패하면 RuntimeError."""
+    반환: 저장 성공 경로 목록(SaveResult, .failed에 실패 경로와 사유). 모든 경로가 실패하면 RuntimeError.
+    4.5.0: Claude-Data 파일(새 Claude 앱이 읽는 곳)도 후보에 들어간다. merge_existing일 때 그 파일에 블록이 아직 없으면
+    다른 위치(예전 %APPDATA%\\Claude 등)에서 읽은 블록을 바탕으로 병합한다 - 옮겨 오면서 args·다른 env 값이 빠지지 않게."""
     saved, failed = [], []
+    fallback_block = None
+    if merge_existing:
+        try:
+            fallback_block = _load_with_sources()[0]["mcpServers"].get(server_key)
+        except RuntimeError:
+            fallback_block = None
     for path in find_claude_config_paths():
         try:
             if path.exists():
@@ -243,8 +344,10 @@ def save_server_config(server_key: str, field_values: dict[str, str], exe_path: 
             if not isinstance(servers, dict):
                 servers = {}
                 data["mcpServers"] = servers
-            servers[server_key] = _build_entry(server_key, servers.get(server_key), field_values, exe_path,
-                                               merge_existing)
+            old_entry = servers.get(server_key)
+            if not isinstance(old_entry, dict):
+                old_entry = fallback_block
+            servers[server_key] = _build_entry(server_key, old_entry, field_values, exe_path, merge_existing)
             text = json.dumps(data, ensure_ascii=False, indent=2)
             path.parent.mkdir(parents=True, exist_ok=True)
             if path.exists():

@@ -1397,6 +1397,11 @@ def process_pdf(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
         full_text.append(page.get_text())
 
         if not PROCESS_IMAGES:
+            try:
+                if any(img[2] >= MIN_IMAGE_SIDE and img[3] >= MIN_IMAGE_SIDE for img in page.get_images(full=True)):
+                    _mark_file("unstored_content", "그림(이미지 처리 꺼짐)")  # 4.5.0(QA M5)
+            except Exception:  # noqa: BLE001 - 확인 실패도 원본은 남기는 쪽으로
+                _mark_file("unstored_content", "그림 확인 실패")
             _report(progress_callback, page_num, total_pages, "페이지")
             continue
 
@@ -1411,6 +1416,8 @@ def process_pdf(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
                           if ratios[img[0]] != 0 and size_filter.accept(ratios[img[0]])]
         candidates.sort(key=lambda img: img[2] * img[3], reverse=True)
         top_images = candidates[:MAX_IMAGES_PER_PAGE]
+        if len(candidates) > MAX_IMAGES_PER_PAGE:
+            _mark_file("unstored_content", "쪽당 그림 수 제한으로 처리하지 않은 그림")
 
         for img_idx, img in enumerate(top_images, start=1):
             xref = img[0]
@@ -1528,6 +1535,8 @@ def process_pptx(path: Path, progress_callback=None, display_name: str | None = 
             candidates.append((w * h, image.blob, image.ext))
         candidates.sort(key=lambda c: c[0], reverse=True)
         top_images = candidates[:MAX_IMAGES_PER_PAGE]
+        if len(candidates) > MAX_IMAGES_PER_PAGE:
+            _mark_file("unstored_content", "슬라이드당 그림 수 제한으로 처리하지 않은 그림")
 
         for idx, (_, blob, ext) in enumerate(top_images, start=1):
             meta = save_and_analyze_image(blob, ext, img_out_dir, path.stem, slide_num, idx)
@@ -1645,6 +1654,8 @@ def process_xlsx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
                 candidates.append((w * h, data))
             candidates.sort(key=lambda c: c[0], reverse=True)
             top_images = candidates[:MAX_IMAGES_PER_PAGE]
+            if len(candidates) > MAX_IMAGES_PER_PAGE:
+                _mark_file("unstored_content", "시트당 그림 수 제한으로 처리하지 않은 그림")
 
             for idx, (_, data) in enumerate(top_images, start=1):
                 meta = save_and_analyze_image(data, "png", img_out_dir, path.stem, sheet_idx, idx)
@@ -1657,6 +1668,236 @@ def process_xlsx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
 
     size_filter.report(path.name)
     return text, images_meta
+
+
+def _mark_file(key: str, value=True):
+    """4.5.0: 지금 등록 중인 파일의 결과 기록(counter)에 표시를 남긴다(등록 중이 아니면 - 위키 업로드 등 - 아무것도 안 함).
+    read_failed = 파일을 읽거나 변환하지 못함(원본 휴지통 이동에서 남기고 [실패 파일 다시 시도] 대상),
+    skip_reason = 일부러 건너뜀(unsupported / empty / image_processing_off - 이 목록만 '건너뜀'으로 인정),
+    no_text = 저장할 글자·그림이 없음(스캔 문서에 이미지 처리 꺼짐 등 - 원본은 남김)."""
+    counter = _STORED_COUNTER.get()
+    if counter is not None:
+        counter[key] = value
+
+
+class FileReadFailed(Exception):
+    """4.5.0: 파일을 읽거나 변환하지 못해 저장할 내용을 만들지 못함(.ppt/.doc 변환 도구 없음·변환 실패·시간 초과,
+    문서 읽기 예외). 등록 실패로 기록된다(전에는 "건너뜀"/"등록 완료(0청크)"로 보여 성공처럼 보였음)."""
+
+
+# 건너뜀 사유(이 밖의 "저장된 것 없음"은 실패 또는 남김으로 본다). 원본 휴지통 이동에서 옮길 수 있는 것은 "empty"(0바이트
+# 파일이거나, 일반 텍스트 형식(.txt/.md)인데 내용이 정말 비어 있음)뿐이다 - 지원하지 않는 형식·이미지 처리 꺼짐은 저장소에
+# 아무것도 들어가지 않았으므로 남긴다(4.5.0 QA M4).
+SKIP_REASONS_ALLOWED = {"unsupported", "empty", "image_processing_off"}
+# 텍스트만 읽는 형식(read_text_only가 처리)
+TEXT_ONLY_EXTS = {".docx", ".doc", ".hwp", ".html", ".htm", ".txt", ".md"}
+PLAIN_TEXT_EXTS = {".txt", ".md"}
+
+
+def supported_exts(process_images: bool) -> set:
+    """4.5.0: 이 설정으로 실제 내용을 저장할 수 있는 확장자(원본 휴지통 이동 확인 창의 '남길 파일' 안내용)."""
+    exts = set(TEXT_ONLY_EXTS) | set(TEXT_AND_IMAGE_PROCESSORS)
+    if process_images:
+        exts |= set(IMAGE_EXTS)
+    return exts
+
+
+def _docx_tag(el) -> str:
+    tag = el.tag
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def _docx_paragraph_text(p_el) -> str:
+    """문단 글자 + 그 안의 글상자(text box) 글자. mc:Fallback(같은 글상자의 옛 형식 사본)은 중복이라 뺀다."""
+    own: list[str] = []
+
+    # 문단 자체 글자: 글상자 내용(txbxContent)과 Fallback은 제외하고 모은다
+    def walk(el, out, in_box):
+        for child in el:
+            name = _docx_tag(child)
+            if name in ("Fallback", "moveFrom", "del"):
+                continue  # 옛 형식 사본·변경 추적의 '옮겨 간 원래 위치'·삭제 표시는 넣지 않는다(moveTo는 넣음)
+            if name == "txbxContent":
+                box = []
+                for sub in child:
+                    if _docx_tag(sub) == "p":
+                        box.append(_docx_paragraph_text(sub))
+                    elif _docx_tag(sub) == "tbl":
+                        box.append(_docx_table_text(sub))
+                boxes.append("\n".join(b for b in box if b.strip()))
+                continue
+            if name == "t" and child.text:
+                out.append(child.text)
+            elif name == "tab":
+                out.append("\t")
+            elif name in ("br", "cr"):
+                out.append("\n")
+            walk(child, out, in_box)
+    boxes: list[str] = []
+    walk(p_el, own, False)
+    text = "".join(own)
+    extra = [b for b in boxes if b.strip()]
+    return "\n".join([text] + extra) if extra else text
+
+
+def _docx_table_text(tbl_el) -> str:
+    """표 글자(행마다 셀을 " | "로). 가로 병합 셀은 XML에 한 번만 있어 중복되지 않고, 세로 병합의 이어지는 칸은 비어 있다.
+    중첩 표는 그 셀 안에서 문서 순서대로."""
+    rows = []
+    for tr in tbl_el:
+        if _docx_tag(tr) != "tr":
+            continue
+        cells = []
+        for tc in tr:
+            if _docx_tag(tc) == "sdt":  # 내용 컨트롤로 감싼 셀
+                inner = [c for c in tc.iter() if _docx_tag(c) == "tc"]
+            elif _docx_tag(tc) == "tc":
+                inner = [tc]
+            else:
+                continue
+            for cell in inner:
+                cells.append(_docx_block_text(cell).strip())
+        cells = [c for c in cells if c]
+        if cells:
+            # 빈 셀은 빼고 잇는다 - 첫 칸이 비어 줄이 공백으로 시작하면 위키에서 미리 서식(pre) 블록으로 보인다
+            rows.append(" | ".join(cells))
+    return "\n".join(rows)
+
+
+def _docx_block_text(container) -> str:
+    """본문·셀·내용 컨트롤 안의 문단과 표를 문서 순서대로."""
+    out = []
+    for el in container:
+        name = _docx_tag(el)
+        if name == "p":
+            out.append(_docx_paragraph_text(el))
+        elif name == "tbl":
+            out.append(_docx_table_text(el))
+        elif name == "sdt":
+            for sub in el:
+                if _docx_tag(sub) == "sdtContent":
+                    out.append(_docx_block_text(sub))
+        elif name == "customXml":
+            out.append(_docx_block_text(el))
+    return "\n".join(t for t in out if t is not None)
+
+
+def read_docx(path: Path) -> str:
+    """4.5.0(QA M3): .docx 본문을 문서 순서대로(문단 + 표(중첩·병합 셀) + 글상자). 추가 추출에서 오류가 나면 문단만
+    쓰고, 원본에만 남은 내용이 있을 수 있으므로 표시(docx_partial)해 원본 휴지통 이동에서 남긴다."""
+    document = docx.Document(str(path))
+    try:
+        body = _docx_block_text(document.element.body)
+    except Exception as e:  # noqa: BLE001 - 이상한 docx에서도 문단만은 등록(깊은 중첩의 RecursionError 포함)
+        print(f"  [안내] {path.name}: 표·글상자 글자를 읽지 못해 문단만 등록합니다({type(e).__name__})")
+        _mark_file("docx_partial")
+        return "\n".join(p.text for p in document.paragraphs)
+    try:
+        extra = _docx_other_parts_text(document)
+    except Exception as e:  # noqa: BLE001
+        print(f"  [안내] {path.name}: 머리글·바닥글·각주·메모를 읽지 못했습니다({type(e).__name__}) - 원본은 남깁니다")
+        _mark_file("docx_partial")
+        extra = ""
+    return body + ("\n\n" + extra if extra else "")
+
+
+# 4.5.0(QA M5): 본문 밖 글(머리글·바닥글·각주·미주·메모)도 구분 표시를 붙여 함께 등록한다
+_DOCX_PART_LABELS = (("/word/header", "머리글"), ("/word/footer", "바닥글"), ("/word/footnotes", "각주"),
+                     ("/word/endnotes", "미주"), ("/word/comments", "메모"))
+
+
+def _docx_other_parts_text(document) -> str:
+    from docx.oxml import parse_xml
+    sections: dict[str, list[str]] = {}
+    for part in document.part.package.iter_parts():
+        name = str(part.partname).lower()
+        label = next((lb for prefix, lb in _DOCX_PART_LABELS if name.startswith(prefix)), None)
+        if label is None or not name.endswith(".xml"):
+            continue
+        root = parse_xml(part.blob)
+        items = []
+        if _docx_tag(root) in ("footnotes", "endnotes", "comments"):
+            for child in root:
+                text = _docx_block_text(child).strip()
+                if text:
+                    items.append(text)
+        else:
+            text = _docx_block_text(root).strip()
+            if text:
+                items.append(text)
+        bucket = sections.setdefault(label, [])
+        for t in items:
+            if t not in bucket:  # 같은 머리글이 여러 구역에 반복되면 한 번만
+                bucket.append(t)
+    out = []
+    for _prefix, label in _DOCX_PART_LABELS:
+        if sections.get(label):
+            out.append(f"[{label}]\n" + "\n".join(sections[label]))
+    return "\n\n".join(out)
+
+
+def _zip_names(path: Path) -> list[str] | None:
+    try:
+        with zipfile.ZipFile(path) as z:
+            return z.namelist()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+_A_T_RE = re.compile(rb"<a:t>([^<]*)</a:t>")
+
+
+def unstored_content(path: Path, ext: str) -> list[str]:
+    """4.5.0(QA M5): 이 파일 안에 등록되지 않는(저장소에 들어가지 않는) 내용이 있으면 그 종류 목록. 하나라도 있으면 등록은
+    하되 원본 휴지통 이동에서 원본을 남긴다. 그림 규칙: 크기 기준(쪽 넓이의 1/3 미만)으로 건너뛴 그림은 일부러 안 쓰는
+    것이라 상관없고, 이미지 처리가 꺼져서 처리하지 않은 그림은 '등록되지 않은 내용'으로 본다. .docx 그림은 처리하지 않는다."""
+    reasons: list[str] = []
+    if ext in (".docx", ".pptx", ".xlsx", ".hwpx"):
+        names = _zip_names(path)
+        if names is None:
+            return ["압축 구조를 확인하지 못함"]
+        low = [n.lower() for n in names]
+
+        def has(prefix):
+            return any(n.startswith(prefix) for n in low)
+        root = {".docx": "word/", ".pptx": "ppt/", ".xlsx": "xl/"}.get(ext)
+        if root:
+            if has(root + "media/") and (ext == ".docx" or not PROCESS_IMAGES):
+                reasons.append("그림" if ext == ".docx" else "그림(이미지 처리 꺼짐)")
+            if has(root + "charts/"):
+                reasons.append("차트")
+            if has(root + "embeddings/"):
+                reasons.append("포함된 개체(OLE 등)")
+            if has(root + "diagrams/"):
+                reasons.append("SmartArt")
+        if ext == ".pptx":
+            with zipfile.ZipFile(path) as z:
+                for n in names:
+                    if n.lower().startswith("ppt/notesslides/") and n.lower().endswith(".xml"):
+                        if any(t.strip() for t in _A_T_RE.findall(z.read(n)) if not t.strip().isdigit()):
+                            reasons.append("슬라이드 노트")
+                            break
+            if has("ppt/comments"):
+                reasons.append("메모")
+        if ext == ".xlsx" and has("xl/comments"):
+            reasons.append("셀 메모")
+        if ext == ".hwpx":
+            bindata = [n for n in low if n.startswith("bindata/") and not n.endswith("/")]
+            if bindata and not PROCESS_IMAGES:
+                reasons.append("그림(이미지 처리 꺼짐)")
+            if any(n.endswith(".ole") for n in bindata):
+                reasons.append("포함된 개체(OLE 등)")
+    elif ext in (".hwp", ".doc"):
+        import olefile
+        if olefile.isOleFile(str(path)):
+            with olefile.OleFileIO(str(path)) as ole:
+                entries = ["/".join(e) for e in ole.listdir(streams=True, storages=True)]
+                if ext == ".hwp" and any(e.startswith("BinData") for e in entries):
+                    reasons.append("그림·개체(BinData)")
+                if ext == ".doc" and (("Data" in entries and ole.get_size("Data") > 0)
+                                      or any(e.startswith("ObjectPool") for e in entries)):
+                    reasons.append("그림·개체")
+    return reasons
 
 
 def convert_with_libreoffice(path: Path, target_ext: str) -> Path | None:
@@ -1800,6 +2041,8 @@ def process_hwpx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
 
     candidates.sort(key=lambda c: c[0], reverse=True)
     selected = candidates[:MAX_IMAGES_NO_PAGE]
+    if len(candidates) > MAX_IMAGES_NO_PAGE:
+        _mark_file("unstored_content", "그림 수 제한으로 처리하지 않은 그림")
     for idx, (_, data, ext) in enumerate(selected, start=1):
         meta = save_and_analyze_image(data, ext, img_out_dir, path.stem, None, idx)
         images_meta.append(meta)
@@ -1826,7 +2069,8 @@ def read_doc(path: Path) -> str:
         finally:
             shutil.rmtree(converted.parent, ignore_errors=True)
 
-    print(f"  [건너뜀] {path.name}: .doc 읽기 도구 없음 (antiword 또는 LibreOffice 설치 필요)")
+    print(f"  [읽기 실패] {path.name}: .doc을 읽지 못함 (antiword 또는 LibreOffice 설치 필요, 또는 변환 실패)")
+    _mark_file("read_failed")
     return ""
 
 
@@ -1852,7 +2096,8 @@ def process_ppt(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
     """구버전 .ppt는 LibreOffice로 .pptx 변환 후 process_pptx로 텍스트+이미지 함께 추출."""
     converted = convert_with_libreoffice(path, "pptx")
     if not converted:
-        print(f"  [건너뜀] {path.name}: .ppt 변환 불가 (LibreOffice 설치 필요)")
+        print(f"  [읽기 실패] {path.name}: .ppt 변환 불가 (LibreOffice 설치 필요, 또는 변환 실패·시간 초과)")
+        _mark_file("read_failed")
         _report(progress_callback, 1, 1, "슬라이드")
         return "", []
     try:
@@ -1868,13 +2113,95 @@ _HTML_BLOCK_TAGS = {
 }
 
 
+_HTML_CHARSET_RE = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([A-Za-z0-9_\-]+)""", re.IGNORECASE)
+
+
+CP949_SUSPICIOUS_RATIO = 0.15  # 한글 음절·ASCII·흔한 문장부호가 아닌 글자(한자·자모 등) 비율이 이보다 크면 의심
+
+
+def _cp949_suspicious(text: str) -> bool:
+    """CP949로 풀린 글자가 실제 한국어인지 대략 본다. 한자가 조금 섞인 보통 한국어 문서(수 %)는 통과하고, 중국어(GB2312)·
+    일본어(EUC-JP) 파일이 CP949로 풀린 경우(30~50%)는 걸린다. 한자가 아주 많은 한국어 문서도 걸릴 수 있는데, 그때는 원본을
+    남길 뿐(등록은 됨) 이라 안전한 쪽이다."""
+    import unicodedata
+    chars = [c for c in text if not c.isspace()]
+    if not chars:
+        return False
+    odd = 0
+    for c in chars:
+        o = ord(c)
+        if o < 0x80 or 0xAC00 <= o <= 0xD7A3:
+            continue
+        if unicodedata.category(c)[0] in "PS" and (o < 0x2E80 or 0x3000 <= o <= 0x303F or 0xFF00 <= o <= 0xFFEF):
+            continue
+        odd += 1
+    return odd / len(chars) > CP949_SUSPICIOUS_RATIO
+
+
+def decode_text_bytes(raw: bytes, declared: str | None = None) -> tuple[str, bool]:
+    """4.5.0(QA H3): 텍스트 파일 바이트 -> (글자, 손실 여부). 순서: BOM(utf-8-sig/utf-32/utf-16) -> 선언된 문자셋(html meta)
+    -> 엄격한 UTF-8 -> 엄격한 CP949(EUC-KR 포함) -> BOM 없는 UTF-16(NUL이 많을 때) -> 그래도 안 되면 대체 문자(U+FFFD)로
+    읽고 손실=True. 예전에는 utf-8 + errors="ignore"라 ANSI(CP949) 한글이 모두 빠지거나 UTF-16 파일이 NUL 글자로 저장됐다."""
+    boms = ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"),
+            (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16"))
+    for bom, enc in boms:
+        if raw.startswith(bom):
+            try:
+                return raw.decode(enc), False
+            except UnicodeDecodeError:
+                return raw.decode(enc, errors="replace"), True
+    candidates = []
+    if declared:
+        candidates.append(declared)
+    candidates += ["utf-8", "cp949"]
+    for enc in candidates:
+        try:
+            text = raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+        if "\x00" in text:
+            break  # NUL이 섞임 - 아래에서 UTF-16 등으로 다시 본다
+        if enc == "cp949" and _cp949_suspicious(text):
+            # 4.5.0(QA W4): GB2312·EUC-JP 등 다른 문자셋 파일이 CP949로 '엄격하게' 풀려 엉뚱한 한글·한자가 된 경우.
+            # 등록은 그대로 하되 손실(원본 남김)로 표시한다.
+            return text, True
+        return text, False
+    if raw.count(b"\x00") * 4 >= len(raw) > 0 and len(raw) % 2 == 0:
+        for enc in ("utf-16-le", "utf-16-be"):
+            try:
+                text = raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+            if "\x00" not in text:
+                return text, False
+    return raw.decode("utf-8", errors="replace").replace("\x00", "\ufffd"), True
+
+
+def read_text_file(path: Path, html: bool = False) -> str:
+    """텍스트 파일 읽기(decode_text_bytes). 손실이 있으면 등록은 하되 원본은 남기도록 표시(lossy_decode)."""
+    raw = path.read_bytes()
+    declared = None
+    if html:
+        m = _HTML_CHARSET_RE.search(raw[:4096])
+        if m:
+            declared = m.group(1).decode("ascii", "ignore").lower()
+            if declared in ("euc-kr", "ks_c_5601-1987", "x-windows-949", "windows-949", "ksc5601"):
+                declared = "cp949"
+    text, lossy = decode_text_bytes(raw, declared)
+    if lossy:
+        print(f"  [안내] {path.name}: 문자 인코딩을 정확히 알 수 없어 일부 글자가 깨졌을 수 있습니다 - 원본은 남깁니다.")
+        _mark_file("lossy_decode")
+    return text
+
+
 def read_html(path: Path) -> str:
     """HTML에서 태그/스크립트/스타일을 제거하고 실제로 보이는 본문 텍스트만 추출."""
     import lxml.html as lh
 
     # 바이트를 그대로 넘기면 lxml이 <meta charset>이 없는 파일에서 인코딩을 잘못
-    # 추정해 한글이 깨진다. 미리 utf-8로 디코딩한 문자열을 넘겨 그 문제를 피한다.
-    raw_text = path.read_text(encoding="utf-8", errors="ignore")
+    # 추정해 한글이 깨진다. 미리 디코딩한 문자열을 넘겨 그 문제를 피한다(4.5.0: BOM·meta charset·UTF-8·CP949 순).
+    raw_text = read_text_file(path, html=True)
+    raw_text = re.sub(r"^\s*<\?xml[^>]*\?>", "", raw_text)  # 문자열에 인코딩 선언이 있으면 lxml이 거부
     tree = lh.fromstring(raw_text)
     for bad in tree.xpath("//script | //style"):
         bad.getparent().remove(bad)
@@ -1893,9 +2220,12 @@ def read_text_only(path: Path) -> str:
     """이미지 처리가 필요 없는 포맷(또는 텍스트만 필요한 호출)을 위한 텍스트 전용 추출.
     .pdf/.pptx/.ppt/.xlsx/.hwpx는 이미지까지 함께 뽑는 process_*() 함수를 register_file()에서 직접 사용."""
     ext = path.suffix.lower()
+    if ext not in TEXT_ONLY_EXTS:
+        _mark_file("skip_reason", "unsupported")  # 4.5.0: 지원하지 않는 형식(일부러 건너뜀)
+        return ""
     try:
         if ext == ".docx":
-            return "\n".join(p.text for p in docx.Document(str(path)).paragraphs)
+            return read_docx(path)
         if ext == ".doc":
             return read_doc(path)
         if ext == ".hwp":
@@ -1903,9 +2233,11 @@ def read_text_only(path: Path) -> str:
         if ext in (".html", ".htm"):
             return read_html(path)
         if ext in (".txt", ".md"):
-            return path.read_text(encoding="utf-8", errors="ignore")
+            return read_text_file(path)
     except Exception as e:
         print(f"  [읽기 실패] {path.name}: {e}")
+        # 4.5.0: 파일 전체를 읽지 못함(내용 없음과 구분) - 원본 휴지통 이동에서 남기고 [실패 파일 다시 시도] 대상
+        _mark_file("read_failed")
     return ""
 
 
@@ -2565,13 +2897,47 @@ def _print_file_done(path: Path, detail: str):
     print(f"등록 완료{f'({label})' if label else ''}: {path.name} ({detail})")
 
 
+def _note_unstored(path: Path, ext: str):
+    """4.5.0(QA M5): 등록되지 않는 내용이 있으면 표시하고 안내(원본 휴지통 이동에서 원본을 남김)."""
+    try:
+        reasons = unstored_content(path, ext)
+    except Exception as e:  # noqa: BLE001 - 확인하지 못하면 남기는 쪽으로
+        reasons = [f"확인 실패({type(e).__name__})"]
+    counter = _STORED_COUNTER.get()
+    if counter is not None and counter.get("unstored_content"):
+        reasons.insert(0, counter["unstored_content"])
+    if reasons:
+        _mark_file("unstored_content", ", ".join(dict.fromkeys(reasons)))
+        print(f"[안내] {path.name}: 문서 안에 등록되지 않은 내용({', '.join(dict.fromkeys(reasons))})이 있어 "
+              "원본 휴지통 이동을 켰어도 원본을 남깁니다.")
+
+
 async def register_file(
     sessions: list[tuple[ClientSession, str]], path: Path, progress_callback=None, doc_meta: dict | None = None,
 ):
     ext = path.suffix.lower()
 
+    try:
+        zero_byte = path.stat().st_size == 0
+    except OSError:
+        zero_byte = False
+    if zero_byte:
+        _mark_file("skip_reason", "empty")  # 4.5.0: 0바이트 파일(형식과 무관하게 정말 비어 있음)
+        print(f"건너뜀(빈 파일): {path.name}")
+        return
+
     if ext in TEXT_AND_IMAGE_PROCESSORS:
         text, images_meta = TEXT_AND_IMAGE_PROCESSORS[ext](path, progress_callback=progress_callback)
+        _note_unstored(path, ext)
+        if not text.strip() and not images_meta:
+            # 4.5.0: 저장할 것이 없음 - "등록 완료(0청크)"로 성공처럼 보이지 않게
+            if (_STORED_COUNTER.get() or {}).get("read_failed"):
+                raise FileReadFailed(f"{path.name}: 읽기·변환 실패(저장할 내용 없음)")
+            _mark_file("no_text")
+            hint = " - 스캔(그림) 문서라면 '이미지 처리'를 켜고 다시 등록하세요" if not PROCESS_IMAGES else ""
+            print(f"건너뜀(저장할 글자·그림 없음): {path.name}")
+            print(f"[안내] {path.name}: 저장할 글자·그림이 없어 원본 휴지통 이동을 켰어도 이 파일은 남깁니다{hint}.")
+            return
         # 해시는 실제로 저장할 내용이 있을 때만 계산한다
         doc_context = file_doc_context(path, doc_meta) if text.strip() or images_meta else None
         text_records = await register_text_chunks(sessions, path, text, progress_callback, doc_context)
@@ -2585,6 +2951,7 @@ async def register_file(
 
     if ext in IMAGE_EXTS:
         if not PROCESS_IMAGES:
+            _mark_file("skip_reason", "image_processing_off")
             print(f"건너뜀(이미지 처리 꺼짐): {path.name}")
             return
         _raise_if_stopped()
@@ -2599,13 +2966,36 @@ async def register_file(
         }]
         doc_context = file_doc_context(path, doc_meta)
         image_records = await register_images(sessions, path, meta, progress_callback, doc_context)
+        # 4.5.0(QA M2): 그림 파일을 직접 등록했는데 그림 자체(base64)가 저장소에 들어가지 않았거나 설명·OCR 글자가 없으면
+        # 저장소 기록은 원본 경로만 가리킨다 - 원본이 유일한 사본이라 휴지통 이동에서 남긴다.
+        rec_meta = image_records[0][1] if image_records else {}
+        if not rec_meta.get("image_base64"):
+            _mark_file("original_only", "그림 자체(base64)가 저장되지 않음")
+        elif not (caption or ocr_text):
+            _mark_file("original_only", "설명·OCR 글자 없이 그림만 저장됨")
         write_extraction_dump(path, [], image_records)
         _print_file_done(path, f"이미지 {len(image_records)}개")
         return
 
     text = read_text_only(path)
+    if ext in TEXT_ONLY_EXTS:
+        _note_unstored(path, ext)
     if not text.strip():
-        print(f"건너뜀(내용 없음): {path.name}")
+        counter = _STORED_COUNTER.get() or {}
+        if counter.get("read_failed"):
+            raise FileReadFailed(f"{path.name}: 읽기 실패")
+        if counter.get("skip_reason") == "unsupported":
+            print(f"건너뜀(지원하지 않는 형식): {path.name}")
+            print(f"[안내] {path.name}: 저장소에 아무것도 들어가지 않아 원본 휴지통 이동을 켰어도 이 파일은 남깁니다.")
+            return
+        if ext in PLAIN_TEXT_EXTS:
+            _mark_file("skip_reason", "empty")  # 일반 텍스트인데 정말 비어 있음
+            print(f"건너뜀(내용 없음): {path.name}")
+            return
+        # 4.5.0(QA H2): docx·hwp·html 등에서 글자를 하나도 뽑지 못함(그림·표만 있는 문서 등) - 내용이 없다고 단정하지 않는다
+        _mark_file("no_text")
+        print(f"건너뜀(저장할 글자·그림 없음): {path.name}")
+        print(f"[안내] {path.name}: 글자를 뽑지 못해(그림만 있는 문서 등) 원본 휴지통 이동을 켰어도 이 파일은 남깁니다.")
         return
     doc_context = file_doc_context(path, doc_meta)
     text_records = await register_text_chunks(sessions, path, text, progress_callback, doc_context)
@@ -2613,28 +3003,40 @@ async def register_file(
     _print_file_done(path, f"텍스트 {len(text_records)}청크")
 
 
+def collect_target_files(targets: list[Path], verbose: bool = True) -> list[Path]:
+    """파일/폴더가 섞인 경로 목록 -> 실제 파일 목록(폴더는 그 아래 모든 파일). register_targets와 4.5.0 [실패 파일 다시
+    시도](세션 연결 단계에서 중단돼 파일 목록을 만들기 전에 끝난 경우)가 같은 기준을 쓰게 따로 뺐다."""
+    files = []
+    for target in targets:
+        if not target.exists():
+            if verbose:
+                print(f"경로가 존재하지 않습니다: {target}")
+            continue
+        if target.is_dir():
+            sub_files = [f for f in target.rglob("*") if f.is_file()]
+            if verbose:
+                print(f"{target} 안 {len(sub_files)}개 파일 발견")
+            files.extend(sub_files)
+        else:
+            files.append(target)
+    return files
+
+
 async def register_targets(
     sessions: list[tuple[ClientSession, str]], targets: list[Path], progress_callback=None, stop_event=None,
-    doc_meta: dict | None = None, outcomes: list | None = None,
+    doc_meta: dict | None = None, outcomes: list | None = None, run_report: dict | None = None,
 ):
     """파일/폴더가 섞인 경로 목록을 받아 실제 파일 목록으로 펼친 뒤 등록.
+    run_report(4.5.0): 주면 ["files"]에 이번에 모은 파일 목록을 남긴다(등록 후 원본 휴지통 이동이 "처리한 파일"만 옮기게).
     stop_event(threading.Event)가 set되면 멈춘다. 4.2.0부터는 파일 경계뿐 아니라 파일 안(읽기/변환/OCR의
     페이지·이미지 단위, 묶음 전송 사이, 재시도 대기)에서도 멈춘다(협조적 취소 - 위 "업로드 중지" 설명 참고).
     중지 때문에 남은 작업을 두고 끝났으면 True를 돌려준다. 중지하면 파일별 결과를 로그로 남긴다(transfer_status가 해석):
       "중지됨(일부만 저장): <파일> (저장된 항목 N개)" / "중지됨(저장 안 됨): <파일>" / "시작 안 함(중지): <파일>"
     """
-    files = []
-    for target in targets:
-        if not target.exists():
-            print(f"경로가 존재하지 않습니다: {target}")
-            continue
-        if target.is_dir():
-            sub_files = [f for f in target.rglob("*") if f.is_file()]
-            print(f"{target} 안 {len(sub_files)}개 파일 발견")
-            files.extend(sub_files)
-        else:
-            files.append(target)
+    files = collect_target_files(targets)
 
+    if run_report is not None:
+        run_report["files"] = list(files)
     if not files:
         print("등록할 파일이 없습니다.")
         return
@@ -2748,7 +3150,7 @@ def classify_outcome(outcome: dict) -> tuple[str, list[str], str]:
 
 async def auto_retry_failed(
     outcomes: list[dict], store_targets: list[StoreTarget], doc_meta: dict | None, stop_event=None,
-    open_sessions=None, delays=AUTO_RETRY_DELAYS,
+    open_sessions=None, delays=AUTO_RETRY_DELAYS, ok_paths: dict | None = None,
 ) -> tuple[bool, int, int]:
     """첫 번째 등록이 끝난 뒤 실패 파일을 자동으로 다시 보낸다. (중지됨, 재시도로 성공 수, 최종 실패 수).
     open_sessions(stack, targets) -> [(session, tool)] 은 시험에서 가짜 세션을 넣기 위한 것(기본: MCP 연결을 새로 엶 -
@@ -2809,6 +3211,9 @@ async def auto_retry_failed(
                     kind, again, note = classify_outcome(result[0])
                     if kind == OK_RESULT:
                         retried_ok += 1
+                        if ok_paths is not None:
+                            # 4.5.0: 재시도로 성공한 파일 -> 그 결과 기록(원본 휴지통 이동 판정용)
+                            ok_paths[path] = result[0].get("counter") or {}
                     elif kind == RETRY:
                         next_pending.append((path, again))
                     else:
@@ -2911,11 +3316,14 @@ async def main(*args, **kwargs):
 async def _run_main(
     targets: Path | list[Path], progress_callback=None,
     personal: bool = True, shared: bool = False, proposal: bool = False,
-    stop_event=None, doc_meta: dict | None = None,
+    stop_event=None, doc_meta: dict | None = None, run_report: dict | None = None,
 ):
     """personal/shared/proposal: 각각 개인/공용/제안서 자료 저장소 등록 여부. 여러 개가
     True면 같은 내용을 그만큼 여러 곳에 저장. stop_event는 register_targets에 그대로
-    전달됨(4.2.0: 파일 안에서도 멈추는 협조적 취소)."""
+    전달됨(4.2.0: 파일 안에서도 멈추는 협조적 취소).
+    run_report(4.5.0, 선택): 결과를 남길 dict - files(모은 파일 목록), outcomes(파일별 결과), retried_ok(재시도로
+    성공한 파일 집합), stopped(중지 여부), completed(끝까지 정상 진행했으면 True - 예외로 중단되면 남지 않음).
+    gui.py가 "등록 후 원본 휴지통 이동"을 할지·무엇을 옮길지 정하는 데 쓴다."""
     if isinstance(targets, Path):
         targets = [targets]
 
@@ -2955,19 +3363,31 @@ async def _run_main(
         print("참고: LibreOffice가 없어 구버전 .ppt(및 antiword 없을 때 .doc)는 건너뜁니다.")
 
     outcomes: list[dict] = []
+    retried_ok_paths: dict = {}
+    if run_report is not None:
+        # stores_missing(4.5.0, QA L6): 체크했지만 주소가 없어 건너뛴 저장소 - 그때는 원본을 하나도 옮기지 않는다
+        used = {tool for tool, _url in store_targets}
+        missing = [lb for flag, lb, tool in ((personal, "개인", "qdrant_store_mine"), (shared, "공용", "qdrant-store"),
+                                             (proposal, "전략기획실", "qdrant_store_proposal")) if flag and tool not in used]
+        run_report.update({"files": [], "outcomes": outcomes, "retried_ok": retried_ok_paths, "stopped": False,
+                           "completed": False, "stores_missing": missing})
     async with AsyncExitStack() as stack:
         # mcp 버전에 따라 (read, write) 또는 (read, write, get_session_id)를 yield하므로 앞의 두 값만 쓴다
         sessions = await _open_store_sessions(stack, store_targets)
         stopped = await register_targets(
             sessions, targets, progress_callback=progress_callback, stop_event=stop_event, doc_meta=doc_meta,
-            outcomes=outcomes,
+            outcomes=outcomes, run_report=run_report,
         )
     # 4.3.0: 실패 파일 자동 재전송(아무것도 저장되지 않은 저장소에만, 최대 2회). 중지했으면 하지 않는다.
     if not stopped and any(classify_outcome(o)[0] != OK_RESULT for o in outcomes):
-        stopped, retried_ok, final_fail = await auto_retry_failed(outcomes, store_targets, doc_meta, stop_event)
+        stopped, retried_ok, final_fail = await auto_retry_failed(outcomes, store_targets, doc_meta, stop_event,
+                                                                  ok_paths=retried_ok_paths)
         if retried_ok or final_fail:
             print(f"[안내] 자동 재전송 결과: 재시도로 성공 {retried_ok}개 · 최종 실패 {final_fail}개")
 
+    if run_report is not None:
+        run_report["stopped"] = bool(stopped)
+        run_report["completed"] = True
     print("작업을 중지했습니다." if stopped else "모든 작업 완료.")
     print(f"추출된 이미지는 여기 저장됨: {IMAGES_DIR}")
     print(f"Qdrant에 등록된 내용(텍스트+이미지 설명)은 여기서 확인 가능: {EXTRACTED_TEXT_DIR}")
