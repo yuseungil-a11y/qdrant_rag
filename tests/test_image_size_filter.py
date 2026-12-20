@@ -94,7 +94,9 @@ class _DocCase(unittest.TestCase):
         self.patches = [mock.patch.object(register, "save_and_analyze_image", side_effect=fake_save),
                         mock.patch.object(register, "PROCESS_IMAGES", True),
                         mock.patch.object(register, "IMAGE_MIN_PAGE_PERCENT", self.percent),
-                        mock.patch.object(register, "IMAGES_DIR", self.dir / "img")]
+                        mock.patch.object(register, "IMAGES_DIR", self.dir / "img"),
+                        # 시험 그림은 구분용 단색이라 4.5.1의 단색 건너뛰기를 끈다(test_image_clean에서 따로 확인)
+                        mock.patch.object(register.image_clean, "is_blank", return_value=False)]
         for p in self.patches:
             p.start()
 

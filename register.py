@@ -86,6 +86,7 @@ from PIL import Image
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
+import image_clean
 import vision_models
 
 
@@ -1262,6 +1263,7 @@ class _ImageSizeFilter:
         self.percent = current_min_page_percent()
         self.skipped = 0
         self.unknown = 0
+        self.blank = 0
 
     @property
     def enabled(self) -> bool:
@@ -1279,7 +1281,17 @@ class _ImageSizeFilter:
         self.skipped += 1
         return False
 
+    def prepare(self, data: bytes, ext: str):
+        """4.5.1: 투명도를 적용한 (바이트, 확장자). 내용 없는 그림이면 세고 None."""
+        prepared = image_clean.prepare_image(data, ext)
+        if prepared is None:
+            self.blank += 1
+            _mark_file("unstored_content", "내용 없는 그림(단색·그림자) 건너뜀")
+        return prepared
+
     def report(self, file_name: str):
+        if self.blank:
+            print(f"    {file_name}: 내용 없는 그림(단색·그림자) {self.blank}개 건너뜀")
         if self.skipped:
             print(f"    {file_name}: 크기 기준 미달로 건너뛴 이미지 {self.skipped}개")
         if self.unknown:
@@ -1415,23 +1427,29 @@ def process_pdf(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
             candidates = [img for img in {img[0]: img for img in candidates}.values()
                           if ratios[img[0]] != 0 and size_filter.accept(ratios[img[0]])]
         candidates.sort(key=lambda img: img[2] * img[3], reverse=True)
-        top_images = candidates[:MAX_IMAGES_PER_PAGE]
         if len(candidates) > MAX_IMAGES_PER_PAGE:
             _mark_file("unstored_content", "쪽당 그림 수 제한으로 처리하지 않은 그림")
 
-        for img_idx, img in enumerate(top_images, start=1):
-            xref = img[0]
+        img_idx = 0
+        for img in candidates:
+            # 4.5.1: 내용 없는 그림은 쪽당 개수에 넣지 않는다(큰 그림자가 실제 도식의 자리를 차지하지 않게)
+            if img_idx >= MAX_IMAGES_PER_PAGE:
+                break
             try:
-                base_image = doc.extract_image(xref)
+                data, ext = image_clean.pdf_image_bytes(doc, img[0], img[1])
             except Exception as e:
-                print(f"    [이미지 추출 실패] p{page_num}-{img_idx}: {e}")
+                print(f"    [이미지 추출 실패] p{page_num}: {e}")
                 continue
+            prepared = size_filter.prepare(data, ext)
+            if prepared is None:
+                continue
+            img_idx += 1
             meta = save_and_analyze_image(
-                base_image["image"], base_image.get("ext", "png"), img_out_dir, path.stem, page_num, img_idx,
+                *prepared, img_out_dir, path.stem, page_num, img_idx,
             )
             images_meta.append(meta)
             # 페이지 하나에 느린 이미지(캡션)가 여러 장 있어도 이미지 단위로 실시간 갱신
-            _report(progress_callback, img_idx, len(top_images), "이미지")
+            _report(progress_callback, img_idx, min(len(candidates), MAX_IMAGES_PER_PAGE), "이미지")
 
         _report(progress_callback, page_num, total_pages, "페이지")
 
@@ -1532,7 +1550,10 @@ def process_pptx(path: Path, progress_callback=None, display_name: str | None = 
             if size_filter.enabled and not size_filter.accept(
                     _pptx_picture_ratio(shape, transform, prs.slide_width, prs.slide_height)):
                 continue
-            candidates.append((w * h, image.blob, image.ext))
+            prepared = size_filter.prepare(image.blob, image.ext)
+            if prepared is None:
+                continue
+            candidates.append((w * h, *prepared))
         candidates.sort(key=lambda c: c[0], reverse=True)
         top_images = candidates[:MAX_IMAGES_PER_PAGE]
         if len(candidates) > MAX_IMAGES_PER_PAGE:
@@ -1651,14 +1672,17 @@ def process_xlsx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
                     continue
                 if size_filter.enabled and not size_filter.accept(_xlsx_image_ratio(ws, img)):
                     continue
-                candidates.append((w * h, data))
+                prepared = size_filter.prepare(data, "png")
+                if prepared is None:
+                    continue
+                candidates.append((w * h, *prepared))
             candidates.sort(key=lambda c: c[0], reverse=True)
             top_images = candidates[:MAX_IMAGES_PER_PAGE]
             if len(candidates) > MAX_IMAGES_PER_PAGE:
                 _mark_file("unstored_content", "시트당 그림 수 제한으로 처리하지 않은 그림")
 
-            for idx, (_, data) in enumerate(top_images, start=1):
-                meta = save_and_analyze_image(data, "png", img_out_dir, path.stem, sheet_idx, idx)
+            for idx, (_, data, ext) in enumerate(top_images, start=1):
+                meta = save_and_analyze_image(data, ext, img_out_dir, path.stem, sheet_idx, idx)
                 images_meta.append(meta)
                 _report(progress_callback, idx, len(top_images), "이미지")
 
@@ -2037,7 +2061,10 @@ def process_hwpx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
             if size_filter.enabled and not size_filter.accept(ratios.get(name)):
                 continue
             ext = Path(name).suffix.lstrip(".").lower() or "png"
-            candidates.append((w * h, data, ext))
+            prepared = size_filter.prepare(data, ext)
+            if prepared is None:
+                continue
+            candidates.append((w * h, *prepared))
 
     candidates.sort(key=lambda c: c[0], reverse=True)
     selected = candidates[:MAX_IMAGES_NO_PAGE]
