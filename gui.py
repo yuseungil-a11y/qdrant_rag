@@ -91,7 +91,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.5.1"
+APP_VERSION = "4.6.0"
 
 # 4.5.0: 상단 저장소 키 상태(저장소 체크·등록 시작 때 검사)
 KEY_OK, KEY_NOT_SET, KEY_FAILED, KEY_CHECKING = "ok", "not_set", "failed", "checking"
@@ -103,6 +103,7 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.6.0", "머리말 아래에 \"AI(Claude) 연결 방법은 [도움말]을 참고하세요\" 안내 줄과 [AI 연결 방법 보기]·[매뉴얼] 링크 추가(도움말의 VS Code 연결 안내·프로그램 사용 방법 창을 바로 엶)"),
     ("4.5.1", "문서 속 그림을 꺼낼 때 투명도를 적용(PDF 그림자가 검은 그림으로 저장되던 문제 수정), 색이 거의 한 가지뿐인 그림과 빈 단색 상자는 건너뛰고 진행 로그에 개수 표시"),
     ("4.5.0", "새 Claude 데스크톱 앱(설정 위치 %LOCALAPPDATA%\\Claude-Data)에 MCP 연동·위키 계정 설정이 반영되지 않던 문제 수정(저장한 파일 위치와 Claude 완전 종료 후 재실행 안내 표시), 파일등록 카드에 \"등록 후 원본 삭제(휴지통으로 이동)\" 체크 추가(시작 전 확인, 휴지통으로만 옮기고 영구 삭제는 하지 않음, 옮기는 것은 등록에 성공한 일반 텍스트·마크다운·그림/개체 없는 .docx·글자만 있는 .pdf와 빈 파일뿐이고 그 밖의 형식·실패·일부만 저장된 파일은 원본을 남김, 중지·오류·전부 실패 시 하나도 옮기지 않음), 진행 화면에 [실패 파일 다시 시도] 추가(실패·중지로 시작 안 한 파일만 같은 저장소·메타정보로 다시 등록), 키가 미설정·실패인 저장소를 체크하거나 그 상태로 등록을 시작하면 알리고 체크 해제, .ppt/.doc 변환 실패가 '등록 완료(0청크)'로 보이던 문제 수정, .docx의 표·글상자·머리글·바닥글·각주·메모 글자도 등록, ANSI(CP949)·UTF-16 텍스트·HTML의 한글이 빠지던 문제 수정"),
     ("4.4.3", "작성날짜 달력을 연 뒤 다른 칸에 입력이 안 되던 문제(macOS) 수정: 달력을 별도 창이 아니라 화면 안에 띄움(바깥을 누르면 닫히면서 누른 칸이 바로 선택됨), \"벡터저장소 텍스트 등록\"의 [붙여넣기] 단추를 본문 줄 하나로 정리"),
@@ -473,6 +474,15 @@ class _CalendarPopup(tk.Frame):
 
 
 class App:
+    # 4.6.0: 머리말 아래 'AI 연결 안내' 줄. 문구의 [도움말]은 실제 메뉴/머리말 단추 이름과 같아야 한다.
+    AI_HELP_TEXT = "ⓘ AI(Claude)에서 이 저장소를 쓰는 연결 방법은 [도움말]을 참고하세요."
+    # (키, 링크 글자, 여는 곳). 여는 곳이 http(s) 주소면 기본 브라우저로 열고, 아니면 같은 이름의 App 메서드
+    # (기존 도움말 안내 창)를 부른다 - 나중에 외부 매뉴얼 주소가 생기면 여기 값만 바꾸면 된다(_open_help_link).
+    AI_HELP_LINKS = (
+        ("connect", "AI 연결 방법 보기", "_show_connect_vscode_help"),
+        ("manual", "매뉴얼", "_show_usage_guide"),
+    )
+
     # 4.5.0: 등록 후 원본 휴지통 이동
     TRASH_CHECK_TEXT = "등록 후 원본 삭제(휴지통으로 이동)"
     _TRASH_HELP_TEXT = (
@@ -592,6 +602,26 @@ class App:
         # ID/PW로 본인 확인 후 게이트웨이(qdrant_mcp v4.10.0)의 /self-service/issue,
         # /self-service/regenerate를 호출해 개인 키를 자가발급/재발급 받는다.
         header.add_button("개인인증키 발급/재발급...", self.open_self_service_key_dialog)
+
+        # 4.6.0(사용자 요청: "프로그램 상단에 AI 연결방법은 도움말 참조 및 매뉴얼 링크 기능 만들어") - 머리말 바로
+        # 아래 안내 한 줄 + 링크(AI_HELP_LINKS). 링크는 오른쪽부터 먼저 pack해 좁은 창에서도 보이게 하고, 안내 문구는
+        # 남는 폭에 맞춰 줄바꿈한다(키 상태·업데이트 표시 줄은 그대로 그 아래).
+        ai_help_bar = tk.Frame(root, bg=PAGE)
+        ai_help_bar.pack(side="top", fill="x", padx=px(14), pady=(px(6), 0))
+        self.ai_help_links = {}
+        for key, text, _target in reversed(self.AI_HELP_LINKS):
+            link = tk.Label(ai_help_bar, text=text, fg=ui_theme.ACCENT, bg=PAGE, cursor="hand2", takefocus=1,
+                            font=(KOREAN_FONT, 9, "bold", "underline"))
+            link.pack(side="right", padx=(px(10), 0))
+            for seq in ("<Button-1>", "<Return>", "<space>"):
+                link.bind(seq, lambda e, k=key: self._open_help_link(k))
+            self.ai_help_links[key] = link
+        self.ai_help_label = tk.Label(
+            ai_help_bar, text=self.AI_HELP_TEXT, fg=ui_theme.TEXT, bg=PAGE, font=(KOREAN_FONT, 9),
+            anchor="w", justify="left")
+        self.ai_help_label.pack(side="left", fill="x", expand=True)
+        ai_help_bar.bind("<Configure>", lambda e: self.ai_help_label.config(wraplength=max(
+            e.width - sum(w.winfo_reqwidth() + px(10) for w in self.ai_help_links.values()) - 4, 150)))
 
         # 창을 스크롤해도 항상 보이도록 최상단에 고정하는 버전/키 상태 표시줄
         version_bar = tk.Frame(root, bg=PAGE)
@@ -2128,6 +2158,15 @@ class App:
             put(body + "\n", "bullet")
         g["finish"]()
 
+    def _open_help_link(self, key: str):
+        """4.6.0: 머리말 아래 안내 줄 링크의 열기 동작을 한곳에 모음(AI_HELP_LINKS 참고)."""
+        target = next(t for k, _text, t in self.AI_HELP_LINKS if k == key)
+        if target.startswith(("http://", "https://")):
+            webbrowser.open(target)
+        else:
+            getattr(self, target)()
+        return "break"
+
     def _show_usage_guide(self):
         """4.2.0: 도움말 > 프로그램 사용 방법 - 재디자인된 화면 기준(버튼·항목 이름은 실제 화면 문구 그대로)."""
         g = self._open_guide_window("프로그램 사용 방법", f"{APP_DISPLAY_NAME} v{APP_VERSION}")
@@ -2146,7 +2185,9 @@ class App:
         put("화면 구성\n", "h2")
         picture("usage_01_overview.png")
         for line in (
-            "① 맨 위 머리말: [개인인증키 발급/재발급...] · [설정...] · [도움말] 단추\n",
+            "① 맨 위 머리말: [개인인증키 발급/재발급...] · [설정...] · [도움말] 단추. 바로 아래 안내 줄의 "
+            "[AI 연결 방법 보기]는 'VS Code의 Claude에 RAG 저장소 연결하기'를, [매뉴얼]은 이 '프로그램 사용 방법'을 엽니다"
+            "([도움말] 메뉴와 같은 창)\n",
             "② 그 아래 줄: 개인키 · 공용키 · 전략기획실키 상태(✓ 정상이면 등록 가능). 오른쪽 끝에 버전, 둘째 줄 오른쪽에 "
             "새 버전 알림\n",
             "③ 카드 1 '등록 대상 · 문서 정보'\n",
@@ -2273,7 +2314,8 @@ class App:
              "저장은 됨, 비밀번호는 칸을 벗어날 때만 확인)."),
             ("업데이트", "새 버전이 있으면 위쪽 둘째 줄 오른쪽에 '▲ 새 버전 있음'이 깜박입니다. 누르면 설치됩니다. "
              "안 보이면 [도움말] > '업데이트 확인/설치'."),
-            ("VS Code의 Claude에서 쓰기", "[도움말] > 'VS Code의 Claude에 RAG 저장소 연결하기'를 따라 하세요."),
+            ("VS Code의 Claude에서 쓰기", "[도움말] > 'VS Code의 Claude에 RAG 저장소 연결하기'를 따라 하세요. 머리말 "
+             "아래 안내 줄의 [AI 연결 방법 보기]로도 같은 창이 열립니다."),
         ):
             put("• " + title + "\n", "h3")
             put(body + "\n", "bullet")

@@ -110,7 +110,7 @@ class GuiHelpTest(unittest.TestCase):
 
     def test_title_and_menu(self):
         self.assertEqual(self.root.title(), f"유티정보 AI Vector 등록 프로그램 v{gui.APP_VERSION}")
-        self.assertEqual(gui.APP_VERSION, "4.5.1")
+        self.assertEqual(gui.APP_VERSION, "4.6.0")
         labels = self._menu_labels()
         for label in ("프로그램 사용 방법", "프로그램 소개", "프로그램 이력",
                       "VS Code의 Claude에 RAG 저장소 연결하기", "이미지 처리 모델 연결 방법", "업데이트 확인/설치"):
@@ -126,8 +126,69 @@ class GuiHelpTest(unittest.TestCase):
                      "붙여넣기", "텍스트 등록", "삭제", "검색어:", "검색", "선택 항목 삭제",
                      "내 저장소 목록 보기...", "URL 위키에 업로드", "진행 상태 / 오류", "파일별 상태",
                      "벡터저장소 텍스트 등록", "내 개인 저장소 보기", "벡터저장소 파일 단위삭제",
-                     "키워드로 검색해서 삭제", "위키 문서 등록", "URL 목록으로 위키 등록"):
+                     "키워드로 검색해서 삭제", "위키 문서 등록", "URL 목록으로 위키 등록",
+                     "AI 연결 방법 보기", "매뉴얼"):
             self.assertIn(name, screen, name)
+
+    # --- 4.6.0 머리말 아래 AI 연결 안내 줄 ---
+    def test_ai_help_bar_texts_and_position(self):
+        self.assertIn("[도움말]", self.app.ai_help_label.cget("text"))
+        self.assertIn("AI", self.app.ai_help_label.cget("text"))
+        # 문구의 [도움말]이 가리키는 머리말 단추가 실제로 있다
+        self.assertIn("도움말", [b.cget("text") for b in _walk(self.root) if isinstance(b, tk.Button)])
+        self.assertEqual(self.app.ai_help_links["connect"].cget("text"), "AI 연결 방법 보기")
+        self.assertEqual(self.app.ai_help_links["manual"].cget("text"), "매뉴얼")
+        bar = self.app.ai_help_label.master
+        self.assertIs(self.app.ai_help_links["connect"].master, bar)
+        # 머리말(그라데이션 캔버스) 바로 다음, 키 상태 줄보다 위
+        packed = self.root.pack_slaves()
+        header = next(w for w in packed if isinstance(w, tk.Canvas))
+        key_bar = self.app.personal_key_status_label.master
+        self.assertEqual(packed.index(bar), packed.index(header) + 1)
+        self.assertLess(packed.index(bar), packed.index(key_bar))
+        # 안내 창 메서드를 그대로 쓴다(새 창 코드 없음) - 메뉴와 같은 메서드
+        targets = {k: t for k, _text, t in gui.App.AI_HELP_LINKS}
+        self.assertEqual(targets, {"connect": "_show_connect_vscode_help", "manual": "_show_usage_guide"})
+        menu = self.app.help_menu
+        menu_cmds = {menu.entrycget(i, "label"): menu.entrycget(i, "command")
+                     for i in range(menu.index("end") + 1) if menu.type(i) == "command"}
+        self.assertIn("VS Code의 Claude에 RAG 저장소 연결하기", menu_cmds)
+        self.assertIn("프로그램 사용 방법", menu_cmds)
+
+    def test_ai_help_links_open_guides(self):
+        for key, method in (("connect", "_show_connect_vscode_help"), ("manual", "_show_usage_guide")):
+            link = self.app.ai_help_links[key]
+            for seq in ("<Button-1>", "<Return>", "<space>"):
+                self.assertTrue(link.bind(seq), seq)
+            with mock.patch.object(self.app, method) as opener:
+                self.assertEqual(self.app._open_help_link(key), "break")
+            opener.assert_called_once_with()
+        # 실제로 열리는 창 제목도 확인(새 창 코드가 아니라 기존 안내 창)
+        self.app._open_help_link("manual")
+        self.root.update_idletasks()
+        self.assertIn("프로그램 사용 방법", self._toplevels()[-1].title())
+        self.app._open_help_link("connect")
+        self.root.update_idletasks()
+        self.assertTrue(any("VS Code" in w.title() or "연결" in w.title() for w in self._toplevels()))
+
+    def test_ai_help_link_external_url(self):
+        url = "https://manual.example.test/utinfo_vdr"
+        with mock.patch.object(gui.App, "AI_HELP_LINKS", (("manual", "매뉴얼", url),)), \
+                mock.patch.object(gui.webbrowser, "open") as web_open:
+            self.app._open_help_link("manual")
+        web_open.assert_called_once_with(url)
+
+    def test_ai_help_label_wraps_in_narrow_window(self):
+        self.root.deiconify()
+        self.root.geometry("640x500")
+        self.root.update()
+        bar = self.app.ai_help_label.master
+        links_w = sum(w.winfo_reqwidth() for w in self.app.ai_help_links.values())
+        self.assertLessEqual(int(self.app.ai_help_label.cget("wraplength")), max(bar.winfo_width() - links_w, 150))
+        for link in self.app.ai_help_links.values():  # 링크가 창 안에 보인다
+            self.assertTrue(link.winfo_ismapped())
+            self.assertLessEqual(link.winfo_x() + link.winfo_width(), bar.winfo_width())
+        self.root.withdraw()
 
     def test_usage_guide_opens_with_all_pictures(self):
         self.app._show_usage_guide()
