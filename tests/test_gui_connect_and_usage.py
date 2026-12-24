@@ -113,8 +113,12 @@ class GuiHelpTest(unittest.TestCase):
         self.assertEqual(gui.APP_VERSION, "4.6.0")
         labels = self._menu_labels()
         for label in ("프로그램 사용 방법", "프로그램 소개", "프로그램 이력",
-                      "VS Code의 Claude에 RAG 저장소 연결하기", "이미지 처리 모델 연결 방법", "업데이트 확인/설치"):
+                      "VS Code의 Claude에 RAG 저장소 연결하기", "Claude 데스크톱에 RAG 저장소 연결하기",
+                      "이미지 처리 모델 연결 방법", "업데이트 확인/설치"):
             self.assertIn(label, labels)
+        # 데스크톱 항목은 VS Code 항목 바로 아래
+        self.assertEqual(labels.index("Claude 데스크톱에 RAG 저장소 연결하기"),
+                         labels.index("VS Code의 Claude에 RAG 저장소 연결하기") + 1)
 
     def test_manual_names_match_screen(self):
         # 사용 설명서에 [ ]·' '로 적은 이름이 메인 화면 위젯 문구에 실제로 있는지
@@ -127,7 +131,7 @@ class GuiHelpTest(unittest.TestCase):
                      "내 저장소 목록 보기...", "URL 위키에 업로드", "진행 상태 / 오류", "파일별 상태",
                      "벡터저장소 텍스트 등록", "내 개인 저장소 보기", "벡터저장소 파일 단위삭제",
                      "키워드로 검색해서 삭제", "위키 문서 등록", "URL 목록으로 위키 등록",
-                     "AI 연결 방법 보기", "매뉴얼"):
+                     "VS Code 연결 방법", "Claude 데스크톱 연결", "매뉴얼"):
             self.assertIn(name, screen, name)
 
     # --- 4.6.0 머리말 아래 AI 연결 안내 줄 ---
@@ -136,7 +140,8 @@ class GuiHelpTest(unittest.TestCase):
         self.assertIn("AI", self.app.ai_help_label.cget("text"))
         # 문구의 [도움말]이 가리키는 머리말 단추가 실제로 있다
         self.assertIn("도움말", [b.cget("text") for b in _walk(self.root) if isinstance(b, tk.Button)])
-        self.assertEqual(self.app.ai_help_links["connect"].cget("text"), "AI 연결 방법 보기")
+        self.assertEqual(self.app.ai_help_links["connect"].cget("text"), "VS Code 연결 방법")
+        self.assertEqual(self.app.ai_help_links["desktop"].cget("text"), "Claude 데스크톱 연결")
         self.assertEqual(self.app.ai_help_links["manual"].cget("text"), "매뉴얼")
         bar = self.app.ai_help_label.master
         self.assertIs(self.app.ai_help_links["connect"].master, bar)
@@ -148,15 +153,44 @@ class GuiHelpTest(unittest.TestCase):
         self.assertLess(packed.index(bar), packed.index(key_bar))
         # 안내 창 메서드를 그대로 쓴다(새 창 코드 없음) - 메뉴와 같은 메서드
         targets = {k: t for k, _text, t in gui.App.AI_HELP_LINKS}
-        self.assertEqual(targets, {"connect": "_show_connect_vscode_help", "manual": "_show_usage_guide"})
+        self.assertEqual(targets, {"connect": "_show_connect_vscode_help", "desktop": "_show_connect_desktop_help",
+                                   "manual": "_show_usage_guide"})
+        # 링크가 여는 메서드 = 같은 이름의 도움말 메뉴 항목 command(tkinter가 등록한 Tcl 명령 이름은 메서드 이름으로 끝남)
         menu = self.app.help_menu
-        menu_cmds = {menu.entrycget(i, "label"): menu.entrycget(i, "command")
+        menu_cmds = {menu.entrycget(i, "label"): str(menu.entrycget(i, "command"))
                      for i in range(menu.index("end") + 1) if menu.type(i) == "command"}
-        self.assertIn("VS Code의 Claude에 RAG 저장소 연결하기", menu_cmds)
-        self.assertIn("프로그램 사용 방법", menu_cmds)
+        for label, key in (("VS Code의 Claude에 RAG 저장소 연결하기", "connect"),
+                           ("Claude 데스크톱에 RAG 저장소 연결하기", "desktop"), ("프로그램 사용 방법", "manual")):
+            self.assertTrue(menu_cmds[label].endswith(targets[key]), (label, menu_cmds[label]))
+
+    def test_ai_help_links_and_menu_open_same_window(self):
+        # 링크와 메뉴 항목이 실제로 같은 제목의 새 안내 창을 하나씩 연다
+        menu = self.app.help_menu
+        index = {menu.entrycget(i, "label"): i for i in range(menu.index("end") + 1) if menu.type(i) == "command"}
+        for label, key in (("VS Code의 Claude에 RAG 저장소 연결하기", "connect"),
+                           ("Claude 데스크톱에 RAG 저장소 연결하기", "desktop"), ("프로그램 사용 방법", "manual")):
+            before = len(self._toplevels())
+            self.app._open_help_link(key)
+            self.root.update_idletasks()
+            wins = self._toplevels()
+            self.assertEqual(len(wins), before + 1, key)
+            link_title = wins[-1].title()
+            self.assertIn(label, link_title)
+            menu.invoke(index[label])
+            self.root.update_idletasks()
+            wins = self._toplevels()
+            self.assertEqual(len(wins), before + 2, label)
+            self.assertEqual(wins[-1].title(), link_title)
+
+    def test_ai_help_links_focus_visible(self):
+        for link in self.app.ai_help_links.values():
+            self.assertTrue(int(str(link.cget("takefocus"))))
+            self.assertGreaterEqual(int(link.cget("highlightthickness")), 1)
+            self.assertNotEqual(str(link.cget("highlightcolor")).lower(), str(link.cget("highlightbackground")).lower())
 
     def test_ai_help_links_open_guides(self):
-        for key, method in (("connect", "_show_connect_vscode_help"), ("manual", "_show_usage_guide")):
+        for key, method in (("connect", "_show_connect_vscode_help"), ("desktop", "_show_connect_desktop_help"),
+                            ("manual", "_show_usage_guide")):
             link = self.app.ai_help_links[key]
             for seq in ("<Button-1>", "<Return>", "<space>"):
                 self.assertTrue(link.bind(seq), seq)
@@ -314,6 +348,48 @@ class GuiHelpTest(unittest.TestCase):
         while not self.app.msg_queue.empty():
             queued.append(self.app.msg_queue.get_nowait())
         self.assertFalse([q for q in queued if FAKE_SECRET in str(q)])
+
+    # --- 4.6.0 Claude 데스크톱 안내 ---
+    def test_connect_desktop_help(self):
+        self.app._show_connect_desktop_help()
+        self.root.update_idletasks()
+        win = self._toplevels()[0]
+        self.assertIn("Claude 데스크톱에 RAG 저장소 연결하기", win.title())
+        body = "\n".join(_texts(win))
+        self.assertNotIn(FAKE_SECRET, body)
+        self.assertIn("https://rag.fake-host.test/mcp?key=****", body)
+        self.assertIn("메신저·메일로 보내지 마세요", body)
+        self.assertIn("(확인 필요)", body)
+        self.assertIn("MCP 연동", body)
+        self.assertIn("claude_desktop_config.json", body)
+        self.assertIn("RAG 저장소(개인·공용) 주소는 이 탭에서 넣을 수 없습니다", body)
+        for label in (t["label"] for t in gui.mcp_config_helper.SERVER_TEMPLATES.values()):
+            self.assertIn(label, body)
+        self.assertIn(gui.mcp_config_helper.restart_notice(), body)
+        self.assertNotIn("claude mcp add", body)  # 터미널 명령 안내 없음
+        self.assertNotIn("권장", body)
+        self.assertNotIn("그림 파일을 찾지 못했습니다", body)
+        buttons = [w for w in _walk(win) if isinstance(w, tk.Button)]
+        labels = [b.cget("text") for b in buttons]
+        self.assertNotIn("명령 복사", labels)
+        addr = [b for b in buttons if b.cget("text") == "주소 복사"]
+        self.assertEqual(len(addr), 2)
+        self.assertEqual(str(addr[1].cget("state")), "disabled")  # 공용 미설정
+        addr[0].invoke()
+        self.assertEqual(self.root.clipboard_get(), FAKE_URL)
+        self.assertNotIn(FAKE_SECRET, "\n".join(_texts(self.root)))
+        self.assertFalse([line for line in self.capture.lines if FAKE_SECRET in line])
+        # 'MCP 연동' 탭을 여는 단추
+        open_btn = next(b for b in buttons if b.cget("text") == "설정 열기 (MCP 연동 탭)")
+        with mock.patch.object(self.app, "open_settings_dialog") as opener:
+            open_btn.invoke()
+        opener.assert_called_once_with(initial_tab=gui.App._SETTINGS_TAB_MCP)
+
+    def test_settings_mcp_tab_index(self):
+        self.app.open_settings_dialog(initial_tab=gui.App._SETTINGS_TAB_MCP)
+        self.root.update_idletasks()
+        nb = [w for w in _walk(self.app.settings_window) if isinstance(w, gui.ttk.Notebook)][0]
+        self.assertEqual(nb.tab(nb.select(), "text"), "MCP 연동")
 
     def test_no_key_disables_buttons(self):
         with mock.patch.object(register, "MCP_URL", "https://rag.fake-host.test/mcp"):

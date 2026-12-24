@@ -103,7 +103,7 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
-    ("4.6.0", "머리말 아래에 \"AI(Claude) 연결 방법은 [도움말]을 참고하세요\" 안내 줄과 [AI 연결 방법 보기]·[매뉴얼] 링크 추가(도움말의 VS Code 연결 안내·프로그램 사용 방법 창을 바로 엶)"),
+    ("4.6.0", "머리말 아래에 \"AI(Claude) 연결 방법은 [도움말]을 참고하세요\" 안내 줄과 [VS Code 연결 방법]·[Claude 데스크톱 연결]·[매뉴얼] 링크 추가, 도움말에 'Claude 데스크톱에 RAG 저장소 연결하기' 안내 추가"),
     ("4.5.1", "문서 속 그림을 꺼낼 때 투명도를 적용(PDF 그림자가 검은 그림으로 저장되던 문제 수정), 색이 거의 한 가지뿐인 그림과 빈 단색 상자는 건너뛰고 진행 로그에 개수 표시"),
     ("4.5.0", "새 Claude 데스크톱 앱(설정 위치 %LOCALAPPDATA%\\Claude-Data)에 MCP 연동·위키 계정 설정이 반영되지 않던 문제 수정(저장한 파일 위치와 Claude 완전 종료 후 재실행 안내 표시), 파일등록 카드에 \"등록 후 원본 삭제(휴지통으로 이동)\" 체크 추가(시작 전 확인, 휴지통으로만 옮기고 영구 삭제는 하지 않음, 옮기는 것은 등록에 성공한 일반 텍스트·마크다운·그림/개체 없는 .docx·글자만 있는 .pdf와 빈 파일뿐이고 그 밖의 형식·실패·일부만 저장된 파일은 원본을 남김, 중지·오류·전부 실패 시 하나도 옮기지 않음), 진행 화면에 [실패 파일 다시 시도] 추가(실패·중지로 시작 안 한 파일만 같은 저장소·메타정보로 다시 등록), 키가 미설정·실패인 저장소를 체크하거나 그 상태로 등록을 시작하면 알리고 체크 해제, .ppt/.doc 변환 실패가 '등록 완료(0청크)'로 보이던 문제 수정, .docx의 표·글상자·머리글·바닥글·각주·메모 글자도 등록, ANSI(CP949)·UTF-16 텍스트·HTML의 한글이 빠지던 문제 수정"),
     ("4.4.3", "작성날짜 달력을 연 뒤 다른 칸에 입력이 안 되던 문제(macOS) 수정: 달력을 별도 창이 아니라 화면 안에 띄움(바깥을 누르면 닫히면서 누른 칸이 바로 선택됨), \"벡터저장소 텍스트 등록\"의 [붙여넣기] 단추를 본문 줄 하나로 정리"),
@@ -478,8 +478,10 @@ class App:
     AI_HELP_TEXT = "ⓘ AI(Claude)에서 이 저장소를 쓰는 연결 방법은 [도움말]을 참고하세요."
     # (키, 링크 글자, 여는 곳). 여는 곳이 http(s) 주소면 기본 브라우저로 열고, 아니면 같은 이름의 App 메서드
     # (기존 도움말 안내 창)를 부른다 - 나중에 외부 매뉴얼 주소가 생기면 여기 값만 바꾸면 된다(_open_help_link).
+    # 링크 글자는 [도움말] 메뉴의 해당 항목과 같은 창을 연다(메뉴 command와 같은 메서드 - 시험으로 대조).
     AI_HELP_LINKS = (
-        ("connect", "AI 연결 방법 보기", "_show_connect_vscode_help"),
+        ("connect", "VS Code 연결 방법", "_show_connect_vscode_help"),
+        ("desktop", "Claude 데스크톱 연결", "_show_connect_desktop_help"),
         ("manual", "매뉴얼", "_show_usage_guide"),
     )
 
@@ -556,6 +558,8 @@ class App:
         # 4.2.0: 등록한 저장소를 VS Code의 Claude(Claude Code 확장)에 연결하는 단계별 안내(그림 + 주소/명령 복사)
         help_menu.add_separator()
         help_menu.add_command(label="VS Code의 Claude에 RAG 저장소 연결하기", command=self._show_connect_vscode_help)
+        # 4.6.0: Claude 데스크톱 앱 사용자용 안내(claude.ai 커넥터(확인 필요) + 'MCP 연동' 탭이 하는 일)
+        help_menu.add_command(label="Claude 데스크톱에 RAG 저장소 연결하기", command=self._show_connect_desktop_help)
         # 4.3.0: 이미지 처리 모델(Tesseract/Ollama/LM Studio/Jan/llama.cpp) 설치·연결 안내
         help_menu.add_command(label="이미지 처리 모델 연결 방법", command=self._show_model_connect_guide)
         # 4.0.2: 상단 업데이트 표시를 못 찾거나 안 보일 때의 대체 진입 경로(사용자 보고 - 키 상태
@@ -610,8 +614,10 @@ class App:
         ai_help_bar.pack(side="top", fill="x", padx=px(14), pady=(px(6), 0))
         self.ai_help_links = {}
         for key, text, _target in reversed(self.AI_HELP_LINKS):
+            # Tab으로 옮겨 왔을 때 어느 링크인지 보이게 포커스 테두리(평소엔 배경색과 같아 안 보임)
             link = tk.Label(ai_help_bar, text=text, fg=ui_theme.ACCENT, bg=PAGE, cursor="hand2", takefocus=1,
-                            font=(KOREAN_FONT, 9, "bold", "underline"))
+                            font=(KOREAN_FONT, 9, "bold", "underline"), highlightthickness=1,
+                            highlightcolor=ui_theme.ACCENT, highlightbackground=PAGE)
             link.pack(side="right", padx=(px(10), 0))
             for seq in ("<Button-1>", "<Return>", "<space>"):
                 link.bind(seq, lambda e, k=key: self._open_help_link(k))
@@ -2158,6 +2164,115 @@ class App:
             put(body + "\n", "bullet")
         g["finish"]()
 
+    # 4.6.0: "도움말 > Claude 데스크톱에 RAG 저장소 연결하기"(사용자 요청: "클로드 데스크톱 안내도 반영해").
+    # 근거 있는 사실만 적는다: (1) [설정...] > 'MCP 연동' 탭은 mcp_config_helper.SERVER_TEMPLATES의 3개
+    # (PMS_redmine/groupware/mediawiki)만 claude_desktop_config.json에 쓰고 RAG 저장소 주소 칸은 없다.
+    # (2) 저장 위치·재시작 안내는 mcp_config_helper(find_claude_config_paths/restart_notice) 그대로.
+    # (3) RAG 저장소를 데스크톱 앱에 붙이는 방법으로 이 프로그램에 있는 것은 VS Code 안내 방법 B와 같은 claude.ai
+    # 커넥터 등록뿐이며, 이것도 확인하지 못한 방법이라 "(확인 필요)"로 표시한다. 설정 파일에 원격 주소를 직접 넣는
+    # 방식은 이 프로그램이 지원하지 않고 근거도 없어 안내하지 않는다.
+    _SETTINGS_TAB_MCP = 2  # open_settings_dialog의 탭 순서: Qdrant 저장소, 위키(문서등록), MCP 연동, 이미지 처리 모델
+
+    def _show_connect_desktop_help(self):
+        g = self._open_guide_window("Claude 데스크톱에 RAG 저장소 연결하기",
+                                    "등록한 문서를 Claude 데스크톱 앱이 찾아보게 연결합니다")
+        win, put, picture = g["win"], g["put"], g["picture"]
+        infos = connect_help.store_infos({
+            "mcp_url": register.MCP_URL, "mcp_url_shared": register.MCP_URL_SHARED,
+        })
+        tab_names = ", ".join(t["label"] for t in mcp_config_helper.SERVER_TEMPLATES.values())
+
+        put("이 프로그램으로 등록한 문서를 Claude 데스크톱 앱(PC에 설치해서 쓰는 Claude 프로그램)이 찾아볼 수 있게 "
+            "연결하는 방법입니다. VS Code에서 쓰려면 [도움말] > 'VS Code의 Claude에 RAG 저장소 연결하기'를 보세요.\n")
+        put("먼저 알아 두세요\n", "h2")
+        put(f"이 프로그램의 [설정...] > 'MCP 연동' 탭은 사내 MCP 서버({tab_names}) 연결만 Claude 데스크톱 설정 파일"
+            "(claude_desktop_config.json)에 넣어 줍니다. RAG 저장소(개인·공용) 주소는 이 탭에서 넣을 수 없습니다.\n", "warn")
+        put("그래서 지금 이 프로그램이 안내할 수 있는 방법은 아래 claude.ai 커넥터 등록 하나이며, 이 방법도 이 프로그램에서 "
+            "확인하지 못한 (확인 필요) 방법입니다.\n")
+        put("※ 그림은 실제 화면과 다를 수 있는 설명용 그림입니다. 메뉴 이름도 프로그램 버전·언어 설정에 따라 조금 다를 수 "
+            "있습니다.\n", "note")
+
+        # --- 1단계: 주소 복사 ---
+        put("1단계. 내 저장소 주소 복사하기\n", "h2")
+        put("아래 버튼은 이 프로그램 설정에 저장된 내 저장소 주소(본인 키 포함)를 복사합니다. 화면에는 키를 ****로 가려서 "
+            "보여 줍니다.\n")
+        g["window"](self._build_connect_copy_box(g["text"], infos, win, mode="desktop"))
+
+        # --- 2단계: claude.ai 커넥터 (확인 필요) ---
+        put("2단계. claude.ai 웹사이트에 커넥터로 등록하기 (확인 필요)\n", "h2")
+        put("아래 조건이 모두 맞아야 쓸 수 있으며, 이 프로그램에서는 확인하지 못한 방법입니다.\n", "warn")
+        for line in (
+            "• 사내 서버 주소가 외부(claude.ai 쪽)에서 접속 가능해야 합니다. 사내망에서만 열리면 연결되지 않습니다.\n",
+            "• 본인 키가 든 주소가 claude.ai 계정에 저장됩니다.\n",
+            "• Claude 데스크톱 앱이 커넥터를 등록한 것과 같은 claude.ai 계정으로 로그인되어 있어야 합니다.\n",
+        ):
+            put(line, "bullet")
+        for line in (
+            "① 웹 브라우저에서 claude.ai에 로그인합니다. Claude 데스크톱 앱에 로그인한 것과 같은 계정이어야 합니다.\n",
+            "② 내 이름(프로필) 메뉴를 눌러 '설정'으로 들어갑니다.\n",
+            "③ '커넥터'(영문 화면: Connectors)를 누릅니다.\n",
+            "④ '사용자 지정 커넥터 추가'(영문 화면: Add custom connector)를 누릅니다.\n",
+        ):
+            put(line, "step")
+        picture("connect_b1_connectors.png")
+        for line in (
+            "⑤ 이름 칸에 알아보기 쉬운 이름을 적습니다. 예: utinfo-rag-personal\n",
+            "⑥ 주소(원격 MCP 서버 URL) 칸에 1단계의 [주소 복사]로 복사한 주소를 붙여넣습니다.\n",
+            "⑦ '추가'를 누릅니다. 공용 저장소도 쓰려면 이름을 utinfo-rag-shared로 바꿔 한 번 더 추가합니다.\n",
+        ):
+            put(line, "step")
+        picture("connect_b2_add_dialog.png")
+        quit_hint = ("Claude 메뉴 > 종료(⌘Q)" if sys.platform == "darwin" else
+                     "창만 닫으면 트레이(작업 표시줄 오른쪽 아래)에 남아 있으니 트레이 아이콘 오른쪽 클릭 > 종료")
+        put(f"⑧ Claude 데스크톱 앱을 완전히 끝낸 뒤({quit_hint}) 다시 실행합니다.\n", "step")
+        put("참고: 같은 계정으로 로그인한 Claude 데스크톱 앱에 이 커넥터가 보이는지는 이 프로그램에서 확인하지 못했습니다. "
+            "사용자 지정 커넥터 메뉴는 요금제나 회사(팀) 계정 관리자 설정에 따라 보이지 않을 수 있습니다. 메뉴가 없거나 "
+            "연결되지 않으면 사내 담당자에게 문의하세요.\n", "note")
+
+        # --- 확인 ---
+        put("연결 확인하기\n", "h2")
+        put("Claude 데스크톱 앱에서 \"내 저장소에서 회의록 관련 문서 찾아줘\"처럼 물어봅니다. 처음 도구를 쓸 때 허락을 "
+            "물으면 허용을 누릅니다.\n", "step")
+
+        # --- 'MCP 연동' 탭이 하는 일 ---
+        put("참고: [설정...] > 'MCP 연동' 탭이 하는 일\n", "h2")
+        put(f"{tab_names} 연결에 필요한 값(주소·계정·키)만 입력하고 저장하면 Claude 데스크톱 설정 파일"
+            "(claude_desktop_config.json)에 반영합니다. 설정 파일을 직접 열어 고칠 필요가 없습니다.\n")
+        if sys.platform == "win32":
+            put("저장 위치(Windows): %LOCALAPPDATA%\\Claude-Data\\claude_...\\ 폴더가 있으면 그 안의 파일(새 Claude 데스크톱 "
+                "앱이 읽는 파일)과 예전 위치(%APPDATA%\\Claude\\ 등)의 파일에 함께 저장합니다. 저장하면 뜨는 창에 실제로 "
+                "저장한 경로가 나옵니다.\n", "note")
+        elif sys.platform == "darwin":
+            put("저장 위치(macOS): ~/Library/Application Support/Claude/claude_desktop_config.json\n", "note")
+        put(mcp_config_helper.restart_notice() + "\n", "warn")
+        put("위키 계정은 [설정...] > '위키(문서등록)' 탭 한 곳에서만 입력합니다. 저장하면 Claude 데스크톱의 MediaWiki "
+            "연결에도 함께 반영됩니다(이 PC에 MediaWiki MCP 실행 파일이나 설정이 있을 때).\n", "note")
+        open_btn = ui_theme.make_button(g["text"], "설정 열기 (MCP 연동 탭)",
+                                        lambda: self.open_settings_dialog(initial_tab=self._SETTINGS_TAB_MCP),
+                                        kind="ghost")
+        g["window"](open_btn)
+
+        # --- 자주 나는 문제 ---
+        put("자주 나는 문제\n", "h2")
+        for title, body in (
+            ("401 (Unauthorized, 인증 실패)",
+             "키가 틀렸거나, 재발급해서 예전 키가 더 이상 쓰이지 않는 경우입니다. 이 프로그램 위쪽의 "
+             "'개인인증키 발급/재발급...'에서 키를 확인한 뒤 이 창을 다시 열어 새로 복사하고, claude.ai 커넥터 목록에서 "
+             "지운 뒤 다시 추가하세요."),
+            ("404 (Not Found)",
+             "주소가 틀린 경우입니다. 주소를 손으로 고치지 말고 1단계 버튼으로 다시 복사해서 등록하세요."),
+            ("502 / 503",
+             "서버가 잠시 멈췄거나 점검 중인 경우입니다. 잠시 뒤 다시 해 보고, 계속되면 담당자에게 알려 주세요."),
+            ("'MCP 연동'에 저장했는데 Claude 데스크톱에 바뀐 게 없음",
+             mcp_config_helper.restart_notice()),
+            ("'MCP 연동' 탭에 RAG 저장소 칸이 없음",
+             "지금 버전은 RAG 저장소 주소를 Claude 데스크톱 설정 파일에 넣는 기능이 없습니다. 위 2단계(확인 필요)를 "
+             "쓰거나, VS Code의 Claude를 쓰세요."),
+        ):
+            put("• " + title + "\n", "h3")
+            put(body + "\n", "bullet")
+        g["finish"]()
+
     def _open_help_link(self, key: str):
         """4.6.0: 머리말 아래 안내 줄 링크의 열기 동작을 한곳에 모음(AI_HELP_LINKS 참고)."""
         target = next(t for k, _text, t in self.AI_HELP_LINKS if k == key)
@@ -2186,8 +2301,8 @@ class App:
         picture("usage_01_overview.png")
         for line in (
             "① 맨 위 머리말: [개인인증키 발급/재발급...] · [설정...] · [도움말] 단추. 바로 아래 안내 줄의 "
-            "[AI 연결 방법 보기]는 'VS Code의 Claude에 RAG 저장소 연결하기'를, [매뉴얼]은 이 '프로그램 사용 방법'을 엽니다"
-            "([도움말] 메뉴와 같은 창)\n",
+            "[VS Code 연결 방법]은 'VS Code의 Claude에 RAG 저장소 연결하기'를, [Claude 데스크톱 연결]은 'Claude 데스크톱에 "
+            "RAG 저장소 연결하기'를, [매뉴얼]은 이 '프로그램 사용 방법'을 엽니다([도움말] 메뉴와 같은 창)\n",
             "② 그 아래 줄: 개인키 · 공용키 · 전략기획실키 상태(✓ 정상이면 등록 가능). 오른쪽 끝에 버전, 둘째 줄 오른쪽에 "
             "새 버전 알림\n",
             "③ 카드 1 '등록 대상 · 문서 정보'\n",
@@ -2315,7 +2430,10 @@ class App:
             ("업데이트", "새 버전이 있으면 위쪽 둘째 줄 오른쪽에 '▲ 새 버전 있음'이 깜박입니다. 누르면 설치됩니다. "
              "안 보이면 [도움말] > '업데이트 확인/설치'."),
             ("VS Code의 Claude에서 쓰기", "[도움말] > 'VS Code의 Claude에 RAG 저장소 연결하기'를 따라 하세요. 머리말 "
-             "아래 안내 줄의 [AI 연결 방법 보기]로도 같은 창이 열립니다."),
+             "아래 안내 줄의 [VS Code 연결 방법]으로도 같은 창이 열립니다."),
+            ("Claude 데스크톱에서 쓰기", "[도움말] > 'Claude 데스크톱에 RAG 저장소 연결하기'(안내 줄의 [Claude 데스크톱 "
+             "연결])를 보세요. [설정...] > 'MCP 연동' 탭은 PMS·그룹웨어·MediaWiki 연결만 넣어 주며 RAG 저장소 주소 칸은 "
+             "없습니다. RAG 저장소는 claude.ai 커넥터 등록(확인 필요) 방법만 안내합니다."),
         ):
             put("• " + title + "\n", "h3")
             put(body + "\n", "bullet")
@@ -2335,8 +2453,9 @@ class App:
             put(body + "\n", "bullet")
         g["finish"]()
 
-    def _build_connect_copy_box(self, parent, infos: dict, win) -> tk.Frame:
-        """안내 창 1단계의 주소/명령 복사 상자. 키가 든 실제 값은 클릭할 때 클립보드에만 넣는다(화면·로그에 쓰지 않음)."""
+    def _build_connect_copy_box(self, parent, infos: dict, win, mode: str = "vscode") -> tk.Frame:
+        """안내 창 1단계의 주소/명령 복사 상자. 키가 든 실제 값은 클릭할 때 클립보드에만 넣는다(화면·로그에 쓰지 않음).
+        4.6.0: mode="desktop"(Claude 데스크톱 안내)은 터미널 명령이 필요 없어 [주소 복사]만 둔다."""
         box = tk.Frame(parent, bg="white")
 
         def copy(button, value, label):
@@ -2366,11 +2485,14 @@ class App:
             row = tk.Frame(frame, bg="white")
             row.pack(fill="x", pady=(4, 0))
             state = "normal" if info.ok else "disabled"
-            buttons = [("명령 복사", info.command(), "방법 A(VS Code 터미널)에 붙여넣을 명령")]
-            if sys.platform == "win32":
-                buttons.append(("명령 복사(claude 명령이 없을 때)", info.command_bundled_windows(),
-                                "claude 명령을 찾을 수 없을 때 PowerShell 터미널에 붙여넣을 명령"))
-            buttons.append(("주소 복사", info.url, "방법 B(claude.ai 커넥터, 확인 필요)에 붙여넣을 주소"))
+            if mode == "desktop":
+                buttons = [("주소 복사", info.url, "claude.ai 커넥터(확인 필요)의 원격 MCP 서버 URL 칸에 붙여넣을 주소")]
+            else:
+                buttons = [("명령 복사", info.command(), "방법 A(VS Code 터미널)에 붙여넣을 명령")]
+                if sys.platform == "win32":
+                    buttons.append(("명령 복사(claude 명령이 없을 때)", info.command_bundled_windows(),
+                                    "claude 명령을 찾을 수 없을 때 PowerShell 터미널에 붙여넣을 명령"))
+                buttons.append(("주소 복사", info.url, "방법 B(claude.ai 커넥터, 확인 필요)에 붙여넣을 주소"))
             for label, value, tip in buttons:
                 b = tk.Button(row, text=label, state=state)
                 b.config(command=lambda b=b, v=value, l=label: copy(b, v, l))
