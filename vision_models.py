@@ -18,6 +18,18 @@
 - 연결 시험·모델 목록은 이미지 없이 GET만 보낸다.
 - 리디렉션을 따라가지 않고(3xx는 오류), 환경 변수 프록시를 쓰지 않으며(trust_env=False), 응답 크기와 시간을 제한한다.
 - 오류 문구에는 요청 본문(이미지)·API 키를 넣지 않는다. 서버 오류 본문은 짧게 자르고 긴 base64 같은 덩어리는 지운다.
+
+4.7.0: 세 번째 역할 "개념 추출"(ROLE_CONCEPT, 기본 사용 안 함 - concept_enabled가 JSON true일 때만 켬)
+- 등록한 문서 조각 본문을 LLM에 보내 회사 개념 목록(서버가 주는 통제 어휘) 안에서 고르게 한다. 엔진 틀(PROVIDERS·
+  list_models·check_status·install_hint)은 그대로 쓰고, 개념 역할에만 다음을 더한다.
+- 주소 정책 보강: 169.254.0.0/16·100.100.100.200·fd00:ec2::254(클라우드 메타데이터), 0.0.0.0/8, 멀티캐스트,
+  브로드캐스트, IPv6 링크 로컬(fe80::/10), 위 IPv4를 담은 IPv6(::ffff:·NAT64 64:ff9b::/96·6to4 2002::/16·
+  IPv4-compatible ::/96), 비표준 IP 표기(정수·8진·16진), 비ASCII 호스트는 거부. 외부(인터넷·호스트 이름) 주소는
+  concept_allow_external이 JSON true일 때만, https만(concept_complete도 다시 검사).
+- 오류 문구에 서버 오류 본문 미리보기(_safe_preview)를 쓰지 않는다(LLM 서버가 입력 본문을 되돌려줄 수 있음) -
+  HTTP 상태와 고정 문구만. 생성 응답 크기 상한은 64KB.
+- 개념 판정·추출 코드(concept_extract.py)는 기능을 켰을 때(또는 설정 화면의 [시험 추출]을 눌렀을 때)만 import한다.
+  이 파일의 개념 관련 함수는 문서 본문 없이 설정값·GET 모델 목록만 다룬다(concept_complete 제외).
 """
 from __future__ import annotations
 
@@ -31,7 +43,8 @@ import requests
 
 ROLE_OCR = "ocr"
 ROLE_CAPTION = "caption"
-ROLE_LABELS = {ROLE_OCR: "글자 읽기", ROLE_CAPTION: "그림 설명"}
+ROLE_CONCEPT = "concept"  # 4.7.0
+ROLE_LABELS = {ROLE_OCR: "글자 읽기", ROLE_CAPTION: "그림 설명", ROLE_CONCEPT: "개념 추출"}
 
 KIND_TESSERACT = "tesseract"
 KIND_OLLAMA = "ollama"
@@ -83,11 +96,19 @@ PROVIDERS: dict[str, Provider] = {
         "명령 프롬프트에서 llama-server -hf ggml-org/gemma-3-4b-it-GGUF --port 8080 처럼 비전 모델로 서버를 켜세요.",
         "llama-server는 켤 때 지정한 모델 하나를 씁니다. 다른 모델을 쓰려면 -hf <모델>로 다시 켜세요.",
     ),
+    # 4.7.0: 개념 추출 전용. vLLM·LocalAI·사내 LLM 등 OpenAI 호환 서버(주소는 /v1까지 직접 입력, 기본값 없음)
+    "custom": Provider(
+        "custom", "사용자 지정 (OpenAI 호환)", KIND_OPENAI, "",
+        "", "",
+        "LLM 서버가 켜져 있는지, 주소(…/v1까지)가 맞는지 서버 담당자에게 확인하세요.",
+        "서버 담당자에게 쓸 수 있는 모델 이름을 확인하세요.",
+    ),
 }
 
 OCR_PROVIDER_KEYS = ("tesseract", "ollama", "lmstudio", "jan", "llamacpp")
 CAPTION_PROVIDER_KEYS = ("ollama", "lmstudio", "jan", "llamacpp")
-DEFAULT_PROVIDER = {ROLE_OCR: "tesseract", ROLE_CAPTION: "ollama"}
+CONCEPT_PROVIDER_KEYS = ("ollama", "lmstudio", "jan", "llamacpp", "custom")  # 4.7.0
+DEFAULT_PROVIDER = {ROLE_OCR: "tesseract", ROLE_CAPTION: "ollama", ROLE_CONCEPT: "ollama"}
 
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 SCOPE_LOCAL = "local"  # 이 PC
@@ -99,6 +120,8 @@ LIST_TIMEOUT = (3.0, 8.0)  # (연결, 읽기) 초 - 모델 목록·연결 시험
 GENERATE_TIMEOUT = (5.0, 180.0)  # 이미지 설명/글자 읽기 한 번
 TRANSLATE_TIMEOUT = (5.0, 60.0)
 MAX_TOTAL_SECONDS = 300.0  # 한 요청의 응답 받기 전체 상한(조금씩 오래 흘러나오는 응답 방지)
+CONCEPT_MAX_RESPONSE_BYTES = 64 * 1024  # 4.7.0: 개념 추출 생성 응답 상한(짧은 JSON만 받는다)
+CONCEPT_TIMEOUT = TRANSLATE_TIMEOUT  # 4.7.0: (연결 5초, 응답 60초) - 글만 보내는 번역과 같은 값
 
 # 오류 종류
 ERR_BLOCKED = "blocked"
@@ -126,6 +149,8 @@ def provider_label(key: str) -> str:
 
 
 def provider_keys_for(role: str) -> tuple[str, ...]:
+    if role == ROLE_CONCEPT:
+        return CONCEPT_PROVIDER_KEYS
     return OCR_PROVIDER_KEYS if role == ROLE_OCR else CAPTION_PROVIDER_KEYS
 
 
@@ -257,6 +282,14 @@ class RoleSettings:
 
 
 def role_settings(config: dict, role: str) -> RoleSettings:
+    if role == ROLE_CONCEPT:  # 4.7.0: 개념 추출은 concept_* 키만 쓴다(그림 설명 설정과 따로 저장)
+        provider = str(config.get("concept_provider") or DEFAULT_PROVIDER[ROLE_CONCEPT])
+        if provider not in CONCEPT_PROVIDER_KEYS:
+            provider = DEFAULT_PROVIDER[ROLE_CONCEPT]
+        url = normalize_base_url(provider, str(config.get("concept_url") or "")) or default_url(provider)
+        model = str(config.get("concept_model") or "").strip()
+        api_key = "" if provider == "ollama" else str(config.get("concept_api_key") or "")
+        return RoleSettings(role, provider, url, model, api_key)
     if role == ROLE_CAPTION:
         provider = str(config.get("caption_provider") or DEFAULT_PROVIDER[ROLE_CAPTION])
         if provider not in CAPTION_PROVIDER_KEYS:
@@ -286,6 +319,9 @@ def role_settings(config: dict, role: str) -> RoleSettings:
 def config_updates_for(role: str, provider: str, url: str, model: str, api_key: str = "") -> dict:
     """설정 화면 저장값 -> config.json에 쓸 키. 그림 설명 + Ollama는 예전 키(ollama_url/vision_model)에 쓴다."""
     url = normalize_base_url(provider, url)
+    if role == ROLE_CONCEPT:
+        return {"concept_provider": provider, "concept_url": url, "concept_model": model.strip(),
+                "concept_api_key": "" if provider == "ollama" else api_key}
     if role == ROLE_CAPTION:
         updates = {"caption_provider": provider, "vision_model": model.strip()}
         if provider == "ollama":
@@ -350,8 +386,12 @@ def _new_session() -> requests.Session:
     return s
 
 
-def _request_json(method: str, url: str, *, json_body=None, api_key: str = "", timeout=LIST_TIMEOUT):
-    ok, reason = validate_server_url(url)
+def _request_json(method: str, url: str, *, json_body=None, api_key: str = "", timeout=LIST_TIMEOUT,
+                  strict: bool = False, max_bytes: int | None = None):
+    """strict(4.7.0, 개념 추출 역할): 차단 주소 보강 검사, 오류 문구에 서버 오류 본문 미리보기를 넣지 않음."""
+    if max_bytes is None:
+        max_bytes = MAX_RESPONSE_BYTES  # 호출할 때 읽는다(시험에서 상한을 바꿀 수 있게 - 기존 동작)
+    ok, reason = validate_concept_url(url) if strict else validate_server_url(url)
     if not ok:
         raise ModelServerError(ERR_BLOCKED, reason)
     headers = {"Accept": "application/json"}
@@ -378,7 +418,7 @@ def _request_json(method: str, url: str, *, json_body=None, api_key: str = "", t
             try:
                 for chunk in resp.iter_content(65536):
                     body.extend(chunk)
-                    if len(body) > MAX_RESPONSE_BYTES:
+                    if len(body) > max_bytes:
                         raise ModelServerError(ERR_TOO_LARGE, "응답이 너무 큽니다")
                     if time.monotonic() > deadline:
                         raise ModelServerError(ERR_TIMEOUT, "시간 초과")
@@ -394,10 +434,10 @@ def _request_json(method: str, url: str, *, json_body=None, api_key: str = "", t
     if status in (401, 403):
         raise ModelServerError(ERR_AUTH, f"인증 필요(HTTP {status}) - API 키를 확인하세요")
     if status == 404:
-        preview = _safe_preview(bytes(body), secrets=(api_key,))
+        preview = "" if strict else _safe_preview(bytes(body), secrets=(api_key,))
         raise ModelServerError(ERR_NOT_FOUND, "찾을 수 없음(HTTP 404)" + (f": {preview}" if preview else ""))
     if status >= 400:
-        preview = _safe_preview(bytes(body), secrets=(api_key,))
+        preview = "" if strict else _safe_preview(bytes(body), secrets=(api_key,))
         raise ModelServerError(ERR_HTTP, f"HTTP {status}" + (f": {preview}" if preview else ""))
     try:
         import json as _json
@@ -409,15 +449,16 @@ def _request_json(method: str, url: str, *, json_body=None, api_key: str = "", t
 # ---------------------------------------------------------------
 # 모델 목록·상태
 # ---------------------------------------------------------------
-def list_models(provider_key: str, base_url: str, api_key: str = "") -> list[str]:
+def list_models(provider_key: str, base_url: str, api_key: str = "", role: str | None = None) -> list[str]:
     p = PROVIDERS[provider_key]
     base = normalize_base_url(provider_key, base_url)
+    strict = role == ROLE_CONCEPT
     if p.kind == KIND_OLLAMA:
-        data = _request_json("GET", base + "/api/tags", timeout=LIST_TIMEOUT)
+        data = _request_json("GET", base + "/api/tags", timeout=LIST_TIMEOUT, strict=strict)
         items = data.get("models") if isinstance(data, dict) else None
         key = "name"
     elif p.kind == KIND_OPENAI:
-        data = _request_json("GET", base + "/models", api_key=api_key, timeout=LIST_TIMEOUT)
+        data = _request_json("GET", base + "/models", api_key=api_key, timeout=LIST_TIMEOUT, strict=strict)
         items = data.get("data") if isinstance(data, dict) else None
         key = "id"
     else:
@@ -460,6 +501,7 @@ class ServerStatus:
     model_state: str
     models: list[str] = field(default_factory=list)
     message: str = ""
+    error: str = ""  # 4.7.0: 목록을 못 읽었을 때 오류 종류(ERR_*) - 개념 추출 상태 판정용
 
     @property
     def running_text(self) -> str:
@@ -478,20 +520,22 @@ class ServerStatus:
         return text + (f" ({self.message})" if self.message else "")
 
 
-def check_status(provider_key: str, base_url: str, model: str, api_key: str = "") -> ServerStatus:
-    """프로그램 실행 여부와 선택 모델 설치 여부. 네트워크를 쓰므로 작업 스레드에서 부른다."""
+def check_status(provider_key: str, base_url: str, model: str, api_key: str = "",
+                 role: str | None = None) -> ServerStatus:
+    """프로그램 실행 여부와 선택 모델 설치 여부. 네트워크를 쓰므로 작업 스레드에서 부른다.
+    role=ROLE_CONCEPT(4.7.0)면 개념 추출용 주소 정책(차단 주소)과 오류 문구 규칙을 쓴다."""
     model = (model or "").strip()
     try:
-        names = list_models(provider_key, base_url, api_key)
+        names = list_models(provider_key, base_url, api_key, role=role)
     except ModelServerError as e:
         if e.kind == ERR_BLOCKED:
-            return ServerStatus(provider_key, None, model, STATE_UNKNOWN, message=e.message)
+            return ServerStatus(provider_key, None, model, STATE_UNKNOWN, message=e.message, error=e.kind)
         if e.kind in (ERR_CONNECT,):
-            return ServerStatus(provider_key, False, model, STATE_UNKNOWN, message=e.message)
+            return ServerStatus(provider_key, False, model, STATE_UNKNOWN, message=e.message, error=e.kind)
         if e.kind == ERR_TIMEOUT:
-            return ServerStatus(provider_key, None, model, STATE_UNKNOWN, message=e.message)
+            return ServerStatus(provider_key, None, model, STATE_UNKNOWN, message=e.message, error=e.kind)
         # 응답은 왔지만(인증 필요·형식 다름 등) 목록을 못 읽음 -> 실행 중, 모델 확인 불가
-        return ServerStatus(provider_key, True, model, STATE_UNKNOWN, message=e.message)
+        return ServerStatus(provider_key, True, model, STATE_UNKNOWN, message=e.message, error=e.kind)
     if provider_key == "llamacpp" and not model:
         state = STATE_INSTALLED if names else STATE_MISSING
         msg = "" if names else "불러온 모델이 없습니다"
@@ -632,3 +676,287 @@ def model_pull_command(provider_key: str, model: str) -> str:
             re.fullmatch(r"[A-Za-z0-9._:/-]+", model):
         return f"ollama pull {model}"
     return ""
+
+
+# ---------------------------------------------------------------
+# 4.7.0: 개념 추출 역할 - 켜짐 판정, 주소 정책, 전송 경고, 생성 호출, 점검, 상태 박스 판정(순수 함수)
+# ---------------------------------------------------------------
+CONCEPT_DEFAULT_THRESHOLD = 0.5
+
+
+def concept_enabled(config) -> bool:
+    """개념 추출 사용 여부. config.json의 "concept_enabled"가 JSON true(파이썬 True)일 때만 켬.
+    키 없음·false·문자열 "true"·숫자 1·깨진 설정(dict 아님)은 모두 꺼짐."""
+    return isinstance(config, dict) and config.get("concept_enabled") is True
+
+
+def concept_allow_external(config) -> bool:
+    """외부(인터넷·호스트 이름) 주소로 문서 조각 본문 전송 허용. JSON true일 때만."""
+    return isinstance(config, dict) and config.get("concept_allow_external") is True
+
+
+def concept_threshold(config) -> float:
+    """채택할 최소 신뢰도(0~1). 없거나 잘못된 값이면 0.5."""
+    value = config.get("concept_threshold") if isinstance(config, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return CONCEPT_DEFAULT_THRESHOLD
+    value = float(value)
+    if value != value or not (0.0 <= value <= 1.0):  # NaN·범위 밖
+        return CONCEPT_DEFAULT_THRESHOLD
+    return value
+
+
+# 서버 wiki_client._blocked_ip와 같은 목록(설계 8.6.1 보강 2)
+_CONCEPT_BLOCKED_NETS = ("169.254.0.0/16", "100.100.100.200/32", "fd00:ec2::254/128", "0.0.0.0/8",
+                         "255.255.255.255/32")
+
+
+_NAT64_NET = "64:ff9b::/96"  # 4.7.0 QA L2: 끝 32비트에 IPv4를 넣는 주소들
+_IPV4_COMPAT_NET = "::/96"  # IPv4-compatible(::a9fe:a9fe) - ::와 ::1은 제외하고 본다
+
+
+def _embedded_ipv4(ip):
+    """IPv6 주소 안에 들어 있는 IPv4(매핑 ::ffff:, NAT64 64:ff9b::/96, 6to4 2002::/16, IPv4-compatible ::/96).
+    없으면 None."""
+    import ipaddress
+    if ip.version != 6:
+        return None
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip.sixtofour is not None:
+        return ip.sixtofour
+    plain = ipaddress.IPv6Address(int(ip))  # 영역 ID(%eth0) 제거
+    if plain in ipaddress.ip_network(_NAT64_NET):
+        return ipaddress.IPv4Address(int(plain) & 0xFFFFFFFF)
+    if plain in ipaddress.ip_network(_IPV4_COMPAT_NET) and int(plain) > 1:
+        return ipaddress.IPv4Address(int(plain) & 0xFFFFFFFF)
+    return None
+
+
+def _concept_blocked_ip(ip) -> bool:
+    import ipaddress
+    embedded = _embedded_ipv4(ip)
+    if embedded is not None and _concept_blocked_ip(embedded):
+        return True
+    if ip.is_multicast or ip.is_unspecified:
+        return True
+    if ip.version == 6 and ip.is_link_local:  # fe80::/10 (IPv4 링크 로컬 169.254/16은 아래 목록)
+        return True
+    return any(ip.version == n.version and ip in n
+               for n in (ipaddress.ip_network(x) for x in _CONCEPT_BLOCKED_NETS))
+
+
+def concept_blocked_reason(url: str) -> str:
+    """개념 추출에서 거부하는 주소면 사유, 아니면 "". 주소 모양만 본다(DNS 조회 없음)."""
+    import ipaddress
+    try:
+        host = (urlsplit((url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return "서버 주소 형식이 올바르지 않습니다."
+    if not host:
+        return "서버 주소 형식이 올바르지 않습니다."
+    if not host.isascii():
+        return "서버 주소에 한글 등 비ASCII 글자를 쓸 수 없습니다(국제 도메인은 xn-- 형식으로 입력)."
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if _concept_blocked_ip(ip):
+            return ("이 주소(링크 로컬·클라우드 메타데이터·0.0.0.0·멀티캐스트·브로드캐스트, 이를 담은 IPv6 주소)는 "
+                    "개념 추출에 쓸 수 없습니다.")
+        return ""
+    # 정수(2852039166)·8진(0251.0376...)·16진(0xa9.0xfe...) 같은 비표준 IP 표기는 운영체제가 IP로 해석할 수 있어 거부
+    if re.fullmatch(r"[0-9.]+", host) or re.fullmatch(r"(0x[0-9a-f]*|[0-9]+)(\.(0x[0-9a-f]*|[0-9]+))*\.?", host):
+        return "IP 주소는 점 4개로 구분한 표준 표기(예: 192.168.0.10)로 입력하세요."
+    return ""
+
+
+def validate_concept_url(url: str) -> tuple[bool, str]:
+    """개념 추출용 주소 검사: 기존 validate_server_url + 차단 주소·비표준 IP·비ASCII 호스트 거부."""
+    ok, reason = validate_server_url(url)
+    if not ok:
+        return ok, reason
+    reason = concept_blocked_reason(url)
+    return (False, reason) if reason else (True, "")
+
+
+CONCEPT_SCOPE_LABELS = {SCOPE_LOCAL: "이 PC", SCOPE_PRIVATE: "사내", SCOPE_PUBLIC: "외부"}
+
+POLICY_OK = "ok"
+POLICY_INVALID = "invalid"  # 형식 오류·차단 주소 -> 실패(빨강)
+POLICY_NEED_ALLOW = "need_allow"  # 외부 주소인데 전송 허용 안 함 -> 주의(주황)
+POLICY_HTTP_PUBLIC = "http_public"  # 외부 주소인데 http -> 실패(빨강)
+
+
+def concept_url_policy(url: str, allow_external: bool) -> tuple[str, str]:
+    """(POLICY_*, 사유). 이 PC·사내는 허용, 외부는 allow_external(정확히 True)일 때만 https로만 허용."""
+    ok, reason = validate_concept_url(url)
+    if not ok:
+        return POLICY_INVALID, reason
+    if host_scope(url) == SCOPE_PUBLIC:
+        if allow_external is not True:
+            return POLICY_NEED_ALLOW, "외부 주소 – '외부 주소로 문서 내용 전송 허용'을 켜야 씁니다"
+        if urlsplit(url.strip()).scheme != "https":
+            return POLICY_HTTP_PUBLIC, "외부 주소는 https만 쓸 수 있습니다"
+    return POLICY_OK, ""
+
+
+def concept_save_warning(url: str) -> str:
+    """개념 추출 주소를 저장할 때 확인창 문구(이미지용 external_save_warning과 별도). 이 PC 주소면 ""."""
+    if not is_external(url):
+        return ""
+    scope = host_scope(url)
+    lines = [
+        f"전송 대상: {url_host(url)} ({'사내(사설 IP) 주소' if scope == SCOPE_PRIVATE else '외부(인터넷일 수 있는) 주소'})",
+        "",
+        "이 주소는 내 PC가 아닙니다. 개념 추출을 켜면 등록한 문서 조각의 본문(글자 내용)이 이 LLM 서버로 전송됩니다.",
+        "LLM 서버가 받은 본문을 기록(로그)으로 남길 수 있으니 서버 운영 정책을 확인하세요.",
+    ]
+    if urlsplit(url.strip()).scheme == "http":
+        lines.append("http 주소라 암호화되지 않습니다 - 문서 본문과 API 키(입력한 경우)가 그대로 네트워크로 전달됩니다.")
+    if scope == SCOPE_PUBLIC:
+        lines.append("외부 주소는 '외부 주소로 문서 내용 전송 허용'을 켜고 https 주소일 때만 씁니다.")
+    lines += ["", "이 서버로 문서 본문을 보내도 되는지 확인했습니까? 저장할까요?"]
+    return "\n".join(lines)
+
+
+CONCEPT_TRANSFER_NOTICE = (
+    "개념 추출을 켜면 등록한 문서 조각의 본문(글자 내용)이 아래 LLM 서버로 전송됩니다. 기본값인 이 PC(localhost) "
+    "주소는 PC 밖으로 나가지 않지만, 사내·외부 주소를 쓰면 문서 본문이 그 서버로 갑니다. 외부 주소는 기본으로 막혀 "
+    "있고 '외부 주소로 문서 내용 전송 허용'을 켠 경우에만 https로 씁니다. 문서 본문·API 키는 화면과 로그에 남기지 않습니다."
+)
+CONCEPT_KEY_NOTICE = "API 키는 config.json에 평문(암호화하지 않은 글자)으로 저장됩니다. config.json을 남과 공유하지 마세요."
+
+
+def concept_complete(settings: RoleSettings, prompt: str, *, max_tokens: int = 400,
+                     timeout=CONCEPT_TIMEOUT, allow_external: bool = False) -> str:
+    """개념 추출 프롬프트(글만)를 보내 원문 응답을 받는다. 호출하는 쪽이 주소 정책을 먼저 확인하지만, 이 함수도
+    concept_url_policy(외부 주소는 allow_external이 정확히 True이고 https일 때만)를 다시 검사한다(이중 방어).
+    온도 0, 스트리밍 없음, 응답 64KB 상한, 오류 문구에 서버 오류 본문을 넣지 않는다."""
+    p = PROVIDERS.get(settings.provider)
+    if p is None or p.kind not in (KIND_OLLAMA, KIND_OPENAI):
+        raise ModelServerError(ERR_BAD_RESPONSE, "개념 추출에 쓸 수 없는 프로그램입니다")
+    base = normalize_base_url(settings.provider, settings.url)
+    policy, reason = concept_url_policy(base, allow_external)
+    if policy != POLICY_OK:
+        raise ModelServerError(ERR_BLOCKED, reason)
+    model = settings.model
+    if not model and settings.provider == "llamacpp":
+        names = list_models(settings.provider, base, settings.api_key, role=ROLE_CONCEPT)
+        model = names[0] if names else ""
+    if not model:
+        raise ModelServerError(ERR_NO_MODEL, "모델이 선택되지 않았습니다")
+    if p.kind == KIND_OLLAMA:
+        data = _request_json("POST", base + "/api/generate", timeout=timeout, strict=True,
+                             max_bytes=CONCEPT_MAX_RESPONSE_BYTES,
+                             json_body={"model": model, "prompt": prompt, "stream": False, "format": "json",
+                                        "options": {"temperature": 0, "num_predict": max_tokens}})
+        if not isinstance(data, dict):
+            raise ModelServerError(ERR_BAD_RESPONSE, "응답 형식을 알 수 없음")
+        return str(data.get("response") or "")
+    body = {"model": model, "stream": False, "temperature": 0, "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": prompt}]}
+    return _openai_content(_request_json("POST", base + "/chat/completions", json_body=body, strict=True,
+                                         max_bytes=CONCEPT_MAX_RESPONSE_BYTES,
+                                         api_key=settings.api_key, timeout=timeout))
+
+
+STATUS_OK = "ok"  # 초록: 정상(서버 실행 중, 모델 있음)
+STATUS_WARN = "warn"  # 주황: 주의(모델 없음·선택 안 함, 외부 주소 허용 필요, 시험 추출 형식 문제)
+STATUS_FAIL = "fail"  # 빨강: 실패(서버 꺼짐·연결 실패·인증 실패·주소 거부)
+STATUS_OFF = "off"  # 회색: 사용 안 함·점검 전
+STATUS_CHECKING = "checking"  # 파랑: 점검 중
+STATUS_ICONS = {STATUS_OK: "✓", STATUS_WARN: "!", STATUS_FAIL: "✗", STATUS_OFF: "–", STATUS_CHECKING: "…"}
+
+
+@dataclass
+class ConceptCheck:
+    """개념 추출 점검 결과(문서 본문·키 없음)."""
+    kind: str  # STATUS_OK / STATUS_WARN / STATUS_FAIL
+    headline: str  # 상태 박스 첫 줄(기호 뒤)
+    reason: str = ""  # 한 줄 사유
+    checked_at: float = 0.0  # time.time()
+    models: list[str] = field(default_factory=list)
+    signature: tuple = ()  # 점검한 설정(엔진·주소·모델·외부 허용) - 설정이 바뀌면 결과를 다시 쓰지 않는다
+
+    @property
+    def usable(self) -> bool:
+        return self.kind == STATUS_OK
+
+
+def concept_signature(settings: RoleSettings, allow_external: bool) -> tuple:
+    """점검 결과가 어떤 설정에 대한 것인지(키는 넣지 않고 입력 여부만)."""
+    return (settings.provider, normalize_base_url(settings.provider, settings.url), settings.model,
+            bool(settings.api_key), allow_external is True)
+
+
+def concept_check(settings: RoleSettings, allow_external: bool, *, status_fn=None, now_fn=time.time) -> ConceptCheck:
+    """점검 1~3단계: 설정 형식(주소 검증·차단 주소·범위·외부 허용) → LLM 서버 연결(GET 모델 목록, 문서 없음) → 모델 존재.
+    게이트웨이 개념 기능 확인(4~5단계)은 서버 4.28.0 배포 뒤에 붙인다. 네트워크를 쓰므로 작업 스레드에서 부른다."""
+    sig = concept_signature(settings, allow_external)
+    now = now_fn()
+    policy, reason = concept_url_policy(settings.url, allow_external)
+    if policy == POLICY_INVALID:
+        return ConceptCheck(STATUS_FAIL, "주소 형식 오류", reason, now, signature=sig)
+    if policy == POLICY_HTTP_PUBLIC:
+        return ConceptCheck(STATUS_FAIL, "외부 주소는 https만 가능", reason, now, signature=sig)
+    if policy == POLICY_NEED_ALLOW:
+        return ConceptCheck(STATUS_WARN, "외부 주소 – 전송 허용 필요", reason, now, signature=sig)
+    status_fn = status_fn or check_status
+    st = status_fn(settings.provider, settings.url, settings.model, settings.api_key, role=ROLE_CONCEPT)
+    secrets = (settings.api_key,)
+    if st.running is False:
+        p = PROVIDERS.get(settings.provider)
+        return ConceptCheck(STATUS_FAIL, "LLM 서버에 연결되지 않음",
+                            "LLM 서버 꺼짐 – " + (p.start_hint if p else "프로그램을 실행하세요"), now, signature=sig)
+    if st.running is None:
+        if st.error == ERR_TIMEOUT:
+            return ConceptCheck(STATUS_FAIL, "응답 없음(시간 초과)", "LLM 서버가 제때 응답하지 않았습니다", now,
+                                signature=sig)
+        return ConceptCheck(STATUS_FAIL, "연결 확인 불가", mask_secret_text(st.message, secrets), now, signature=sig)
+    if st.model_state == STATE_UNKNOWN:
+        if st.error == ERR_AUTH:
+            return ConceptCheck(STATUS_FAIL, "인증 실패", "인증 실패 – API 키를 확인하세요", now, signature=sig)
+        return ConceptCheck(STATUS_FAIL, "모델 목록을 읽지 못함", mask_secret_text(st.message, secrets), now,
+                            signature=sig)
+    if st.model_state == STATE_NOT_SELECTED:
+        return ConceptCheck(STATUS_WARN, "모델을 고르세요", "[설치 목록 불러오기] 후 모델을 고르세요", now,
+                            list(st.models), sig)
+    if st.model_state == STATE_MISSING:
+        return ConceptCheck(STATUS_WARN, "모델 없음", install_hint(settings.provider, settings.model, st.models), now,
+                            list(st.models), sig)
+    note = ""
+    if host_scope(settings.url) != SCOPE_LOCAL and urlsplit(settings.url.strip()).scheme == "http":
+        note = "http 주소라 문서 본문이 암호화되지 않고 전송됩니다"
+    return ConceptCheck(STATUS_OK, "LLM 서버·모델 확인됨", note or "LLM 서버가 켜져 있고 모델이 설치되어 있습니다", now,
+                        list(st.models), sig)
+
+
+def concept_status_view(*, enabled: bool, settings: RoleSettings, check: ConceptCheck | None = None,
+                        checking: bool = False, step: str = "") -> tuple[str, list[str]]:
+    """상태 박스 내용(GUI와 분리한 순수 함수). (STATUS_*, 줄 목록). 키·주소 경로·문서 내용은 넣지 않는다.
+    줄: 기호+상태 / 엔진·범위 / 모델 / 마지막 점검 / 한 줄 사유(있을 때)."""
+    scope = CONCEPT_SCOPE_LABELS.get(host_scope(settings.url), "외부")
+    engine_line = f"엔진: {provider_label(settings.provider)} · 범위: {scope}"
+    model_line = "모델: " + (settings.model or "선택 안 함")
+    secrets = (settings.api_key,)
+    if checking:
+        kind = STATUS_CHECKING
+        first = "점검 중" + (f" ({step})" if step else "")
+        reason = ""
+    elif check is None:
+        kind = STATUS_OFF
+        first = "사용 안 함" if not enabled else "점검 전"
+        reason = "" if enabled else "기능이 꺼져 있어 점검·LLM 호출을 하지 않습니다"
+    else:
+        kind = check.kind
+        first = check.headline + ("" if enabled else " (기능은 꺼져 있음)")
+        reason = check.reason
+    when = "없음"
+    if check is not None and check.checked_at and not checking:
+        when = time.strftime("%m-%d %H:%M", time.localtime(check.checked_at))
+    lines = [f"{STATUS_ICONS[kind]} {first}", engine_line, model_line, f"마지막 점검: {when}"]
+    if reason:
+        lines.append(mask_secret_text(" ".join(str(reason).split()), secrets))
+    return kind, lines

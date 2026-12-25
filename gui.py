@@ -91,7 +91,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.6.0"
+APP_VERSION = "4.7.0"
 
 # 4.5.0: 상단 저장소 키 상태(저장소 체크·등록 시작 때 검사)
 KEY_OK, KEY_NOT_SET, KEY_FAILED, KEY_CHECKING = "ok", "not_set", "failed", "checking"
@@ -103,6 +103,7 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.7.0", "설정 > 이미지 처리 모델 탭에 '개념 추출' 구역 추가(기본 사용 안 함 - 켜지 않으면 점검·LLM 호출·서버 요청을 전혀 하지 않음): 이 PC의 LLM(기본 Ollama) 연결 상태를 색과 글자로 보여 주는 상태 박스, [점검]·[시험 추출], 문서 본문이 LLM으로 전송된다는 경고와 외부 주소 전송 허용(기본 꺼짐). 서버 개념 기능 배포 전이라 켜도 실제 분류는 하지 않고 '건너뜀'으로만 기록"),
     ("4.6.0", "머리말 아래에 \"AI(Claude) 연결 방법은 [도움말]을 참고하세요\" 안내 줄과 [VS Code 연결 방법]·[Claude 데스크톱 연결]·[매뉴얼] 링크 추가, 도움말에 'Claude 데스크톱에 RAG 저장소 연결하기' 안내 추가"),
     ("4.5.1", "문서 속 그림을 꺼낼 때 투명도를 적용(PDF 그림자가 검은 그림으로 저장되던 문제 수정), 색이 거의 한 가지뿐인 그림과 빈 단색 상자는 건너뛰고 진행 로그에 개수 표시"),
     ("4.5.0", "새 Claude 데스크톱 앱(설정 위치 %LOCALAPPDATA%\\Claude-Data)에 MCP 연동·위키 계정 설정이 반영되지 않던 문제 수정(저장한 파일 위치와 Claude 완전 종료 후 재실행 안내 표시), 파일등록 카드에 \"등록 후 원본 삭제(휴지통으로 이동)\" 체크 추가(시작 전 확인, 휴지통으로만 옮기고 영구 삭제는 하지 않음, 옮기는 것은 등록에 성공한 일반 텍스트·마크다운·그림/개체 없는 .docx·글자만 있는 .pdf와 빈 파일뿐이고 그 밖의 형식·실패·일부만 저장된 파일은 원본을 남김, 중지·오류·전부 실패 시 하나도 옮기지 않음), 진행 화면에 [실패 파일 다시 시도] 추가(실패·중지로 시작 안 한 파일만 같은 저장소·메타정보로 다시 등록), 키가 미설정·실패인 저장소를 체크하거나 그 상태로 등록을 시작하면 알리고 체크 해제, .ppt/.doc 변환 실패가 '등록 완료(0청크)'로 보이던 문제 수정, .docx의 표·글상자·머리글·바닥글·각주·메모 글자도 등록, ANSI(CP949)·UTF-16 텍스트·HTML의 한글이 빠지던 문제 수정"),
@@ -1118,6 +1119,7 @@ class App:
         self.root.after(100, self.poll_queue)
         threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
         self.root.after(300, self._check_wiki_main_status)  # 4.3.0: 위키 연결 상태(시작할 때 한 번)
+        self._concept_startup_check()  # 4.7.0: 개념 추출을 켠 경우에만 10초 뒤 점검(꺼져 있으면 아무것도 안 함)
         update_failure = self_update.cleanup_stale_update_files()
         # 4.0.0: 설치 프로그램 방식 업데이트의 결과 판정(마커)과 _update 정리, 설치 상태 안내.
         # 시작 시 안내창들은 한 콜백에서 순서대로 띄운다(겹쳐 뜨지 않게).
@@ -2425,6 +2427,8 @@ class App:
             ("설정...", "저장소 주소(개인·공용·전략기획실), 위키 계정(위키(문서등록) 탭 한 곳에서만 입력 - 저장하면 Claude 데스크톱의 "
              "MediaWiki 연결에도 함께 반영되고, Claude 앱을 재시작해야 적용), Claude 데스크톱 MCP 연동, 이미지 처리 모델(글자 읽기·"
              "그림 설명 프로그램)을 바꿉니다. 이미지 처리 모델은 [도움말] > '이미지 처리 모델 연결 방법'을 보세요. "
+             "같은 탭의 '개념 추출'(기본 꺼짐)은 등록한 문서 조각을 LLM으로 회사 개념 목록에 분류하는 기능으로, "
+             "[저장] → [시험 추출] 통과 뒤 [켜기]를 눌러야 동작합니다. "
              "입력을 마치거나 [저장]·[연결 확인]을 누르면 칸 아래에 '✓ 연결 정상' / '✗ 연결 실패: 원인'이 나옵니다(실패해도 "
              "저장은 됨, 비밀번호는 칸을 벗어날 때만 확인)."),
             ("업데이트", "새 버전이 있으면 위쪽 둘째 줄 오른쪽에 '▲ 새 버전 있음'이 깜박입니다. 누르면 설치됩니다. "
@@ -2820,6 +2824,7 @@ class App:
         self.image_size_widgets = self._build_image_size_section(body)
         for role in (vision_models.ROLE_OCR, vision_models.ROLE_CAPTION):
             self._build_image_model_section(body, role, win)
+        self._build_concept_section(body, win)  # 4.7.0: 개념 추출(기본 사용 안 함)
 
     # 4.4.1: "추출할 이미지 크기" 선택지 (표시 이름, 페이지 대비 %). 마지막은 직접 입력.
     _IMAGE_SIZE_PRESETS = (
@@ -3251,6 +3256,461 @@ class App:
                 "" if st.models else " 설치된 모델이 없습니다. " + p.model_hint), ""
         return text, ui_theme.WARNING, "모델 설치 여부를 확인하지 못했습니다(API 키가 필요한 설정인지 확인).", ""
 
+    # ------------------------------------------------------------------
+    # 4.7.0: 설정 > "이미지 처리 모델" 탭 안의 "개념 추출" 구역(기본 사용 안 함). 별도 창·grab·focus 처리 없이 기존 탭 안에만
+    # 만든다. 상태 판정은 vision_models.concept_status_view(순수 함수), 점검은 vision_models.concept_check(GET 모델 목록만),
+    # [시험 추출]만 concept_extract를 import한다(버튼을 눌렀을 때). 키·문서 본문은 화면·로그에 쓰지 않는다.
+    # ------------------------------------------------------------------
+    _CONCEPT_BOX_COLORS = {  # (띠·기호 색, 연한 배경)
+        vision_models.STATUS_OK: (ui_theme.SUCCESS, ui_theme.SUCCESS_SOFT),
+        vision_models.STATUS_WARN: (ui_theme.WARNING, ui_theme.WARNING_SOFT),
+        vision_models.STATUS_FAIL: (ui_theme.DANGER, ui_theme.DANGER_SOFT),
+        vision_models.STATUS_OFF: (ui_theme.SUBTEXT, ui_theme.NEUTRAL_SOFT),
+        vision_models.STATUS_CHECKING: (ui_theme.BRAND, ui_theme.ACCENT_SOFT),
+    }
+
+    def _concept_state(self) -> dict:
+        """개념 추출 실행 상태(마지막 점검 결과 등). 창 없이 만든 시험용 App에서도 쓰도록 필요할 때 만든다."""
+        state = self.__dict__.get("_concept_state_dict")
+        if state is None:
+            state = {"check": None, "checking": False}
+            self.__dict__["_concept_state_dict"] = state
+        return state
+
+    def _concept_startup_check(self):
+        """4.7.0: 개념 추출을 켠 경우에만 시작 10초 뒤 백그라운드로 점검한다. 꺼져 있으면 아무것도 하지 않는다
+        (타이머·스레드·네트워크·개념 모듈 import 없음)."""
+        if not vision_models.concept_enabled(register.CONFIG):
+            return
+        self.root.after(10000, self._run_concept_check_background)
+
+    def _run_concept_check_background(self):
+        if not vision_models.concept_enabled(register.CONFIG):
+            return
+        settings = register.image_model_settings(vision_models.ROLE_CONCEPT)
+        allow = vision_models.concept_allow_external(register.CONFIG)
+        state = self._concept_state()
+        state["checking"] = True
+
+        def done(result):
+            state["checking"] = False
+            if isinstance(result, vision_models.ConceptCheck):
+                state["check"] = result
+                if not result.usable:
+                    self.log(f"[개념 분류] 점검: {result.headline} - 개념 분류만 건너뛰고 등록은 그대로 합니다.")
+            # 설정 화면이 열려 있으면 상태 박스를 새로 그린다(Tk 메인 스레드에서, 창이 닫혔으면 무시)
+            self.root.after(0, self._refresh_concept_box_if_open)
+
+        self._run_in_worker(self.root, lambda: vision_models.concept_check(settings, allow), done)
+
+    def _refresh_concept_box_if_open(self):
+        """4.7.0 QA L5: 열려 있는 설정 화면의 개념 추출 상태 박스를 갱신한다. 창이 없거나 닫혔으면 아무것도 안 함."""
+        widgets = self.__dict__.get("concept_widgets")
+        refresh = widgets.get("refresh") if isinstance(widgets, dict) else None
+        if refresh is None:
+            return
+        try:
+            if widgets["frame"].winfo_exists():
+                refresh()
+        except tk.TclError:  # 창(또는 루트)이 이미 닫힘
+            pass
+
+    def _concept_after_registration(self, run_report: dict, aborted: bool):
+        """4.7.0: 파일 등록이 끝난 뒤(작업 스레드). 꺼져 있으면 바로 끝(개념 모듈 import·네트워크 없음).
+        켜져 있어도 지금은 서버가 개념 목록을 주지 않아(게이트웨이 개념 기능 배포 전) 분류하지 않고, 등록한 파일을
+        '건너뜀'으로 기록만 한다. 점검 실패도 같은 방식 - 등록 결과에는 영향 없음."""
+        if not vision_models.concept_enabled(register.CONFIG):
+            return
+        import concept_extract  # 켠 사용자만(지연 import)
+        status, ok_count = source_trash.summarize_run(run_report or {}, register.classify_outcome)
+        if aborted or not ok_count:
+            return
+        ok_states = (source_trash.FILE_OK, source_trash.FILE_KEEP_ORIGINAL)
+        # 결과 키는 source_trash가 경로를 정규화한 값(normcase+abspath) - 같은 규칙으로 원래 파일 이름을 찾는다
+        names = [Path(p).name for p in (run_report.get("files") or [])
+                 if status.get(source_trash._key(p)) in ok_states]
+        # 점검 결과가 지금 저장된 설정에 대한 것이 아니면(점검 뒤 설정 변경) '재점검 필요'로 건너뜀
+        saved_sig = vision_models.concept_signature(register.image_model_settings(vision_models.ROLE_CONCEPT),
+                                                    vision_models.concept_allow_external(register.CONFIG))
+        reason = concept_extract.skip_reason(self._concept_state()["check"], None, saved_sig)
+        if not reason or not names:
+            return
+        concept_extract.SKIPPED.add_many(names, reason)
+        self.log(f"[개념 분류] 건너뜀: {reason} (등록한 파일 {len(names)}개 - 등록은 정상 완료, "
+                 "설정 > 이미지 처리 모델 > 개념 추출에서 목록 확인)")
+
+    def _build_concept_section(self, parent, win):
+        role = vision_models.ROLE_CONCEPT
+        saved = register.image_model_settings(role)
+        keys = list(vision_models.CONCEPT_PROVIDER_KEYS)
+        labels = [vision_models.provider_label(k) for k in keys]
+        frame = tk.LabelFrame(parent, text="개념 추출 (문서 조각을 회사 개념 목록으로 분류 - 기본 사용 안 함)",
+                              font=(KOREAN_FONT, 10, "bold"), padx=10, pady=6)
+        frame.pack(fill="x", padx=(0, 10), pady=(4, 8))
+
+        def wrap_label(label, minimum=200):
+            """폭에 맞춰 줄바꿈(글자 잘림 방지). pack(fill="x")로 둔 라벨에만 쓴다 - 받은 폭이 부모 폭으로 정해져
+            줄바꿈 폭을 바꿔도 배치가 되풀이되지 않는다. 2px 이하 차이는 무시. 처음에는 600px로 줄바꿈해 두어
+            긴 글이 한 줄 폭으로 창을 넓혔다가 조금씩 줄어드는 일(배치 반복)을 막는다."""
+            label.config(wraplength=600)
+
+            def on_configure(e, lb=label):
+                value = max(e.width - 8, minimum)
+                if abs(int(lb.cget("wraplength") or 0) - value) > 2:
+                    lb.config(wraplength=value)
+
+            label.bind("<Configure>", on_configure)
+            return label
+
+        wrap_label(tk.Label(
+            frame, anchor="w", justify="left", fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9),
+            text="등록이 끝난 문서 조각을 LLM이 읽고 서버가 정한 회사 개념 목록 안에서 골라 표시하는 기능입니다(검색 "
+                 "보강용). 기본은 '사용 안 함'이며, 켜지 않으면 점검·LLM 호출·서버 요청을 전혀 하지 않습니다. 켜도 "
+                 "등록 자체는 그대로이고, 점검에 실패하면 개념 분류만 건너뜁니다. 서버(게이트웨이)의 개념 기능이 아직 "
+                 "배포되지 않아 지금은 켜도 실제 분류는 하지 않고 '건너뜀'으로만 기록합니다.")).pack(fill="x", pady=(0, 4))
+
+        # 상태 박스: 왼쪽 색 띠 + 연한 배경 + 기호·글자(색 없이도 구분되게)
+        box = tk.Frame(frame, bg=ui_theme.NEUTRAL_SOFT)
+        box.pack(fill="x", pady=(0, 6))
+        stripe = tk.Frame(box, width=4, bg=ui_theme.SUBTEXT)
+        stripe.pack(side="left", fill="y")
+        box_inner = tk.Frame(box, bg=ui_theme.NEUTRAL_SOFT)
+        box_inner.pack(side="left", fill="both", expand=True, padx=8, pady=6)
+        head_label = wrap_label(tk.Label(box_inner, anchor="w", justify="left", bg=ui_theme.NEUTRAL_SOFT,
+                                         font=(KOREAN_FONT, 10, "bold")))
+        head_label.pack(fill="x")
+        body_label = wrap_label(tk.Label(box_inner, anchor="w", justify="left", bg=ui_theme.NEUTRAL_SOFT,
+                                         fg=ui_theme.TEXT, font=(KOREAN_FONT, 9)))
+        body_label.pack(fill="x")
+
+        toggle_row = tk.Frame(frame)
+        toggle_row.pack(anchor="w", pady=(0, 6))
+        enable_btn = ui_theme.make_button(toggle_row, "켜기", None, kind="primary")
+        enable_btn.pack(side="left")
+        disable_btn = ui_theme.make_button(toggle_row, "끄기", None)
+        disable_btn.pack(side="left", padx=(6, 0))
+        toggle_note = tk.Label(toggle_row, text="", anchor="w", fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9))
+        toggle_note.pack(side="left", padx=(8, 0))
+
+        fields = tk.Frame(frame)
+        fields.pack(fill="x")
+        fields.columnconfigure(1, weight=1)
+        tk.Label(fields, text="프로그램:", anchor="w").grid(row=0, column=0, sticky="w", pady=2)
+        provider_var = tk.StringVar(value=vision_models.provider_label(saved.provider))
+        provider_box = ttk.Combobox(fields, textvariable=provider_var, values=labels, state="readonly", width=28)
+        provider_box.grid(row=0, column=1, sticky="w", pady=2)
+
+        tk.Label(fields, text="서버 주소:", anchor="w").grid(row=1, column=0, sticky="w", pady=2)
+        url_entry = tk.Entry(fields)
+        url_entry.grid(row=1, column=1, sticky="ew", pady=2)
+        default_btn = ui_theme.make_button(fields, "기본값", None)
+        default_btn.grid(row=1, column=2, sticky="w", padx=(6, 0))
+
+        tk.Label(fields, text="모델:", anchor="w").grid(row=2, column=0, sticky="w", pady=2)
+        model_var = tk.StringVar(value=saved.model)
+        model_box = ttk.Combobox(fields, textvariable=model_var, values=[], width=30)
+        model_box.grid(row=2, column=1, sticky="ew", pady=2)
+        refresh_btn = ui_theme.make_button(fields, "설치 목록 불러오기", None)
+        refresh_btn.grid(row=2, column=2, sticky="w", padx=(6, 0))
+
+        tk.Label(fields, text="API 키(선택):", anchor="w").grid(row=3, column=0, sticky="w", pady=2)
+        key_entry = tk.Entry(fields, show="*")
+        key_entry.grid(row=3, column=1, sticky="ew", pady=2)
+
+        scope_label = wrap_label(tk.Label(frame, text="", anchor="w", justify="left", font=(KOREAN_FONT, 9, "bold")),
+                                 minimum=150)
+        scope_label.pack(fill="x")
+        wrap_label(tk.Label(frame, text=vision_models.CONCEPT_KEY_NOTICE, anchor="w", justify="left",
+                            fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9))).pack(fill="x")
+
+        transfer_note = wrap_label(tk.Label(frame, text="⚠ " + vision_models.CONCEPT_TRANSFER_NOTICE, anchor="w",
+                                            justify="left", fg=ui_theme.WARNING, font=(KOREAN_FONT, 9)))
+        transfer_note.pack(fill="x", pady=(6, 2))
+        allow_var = tk.BooleanVar(value=vision_models.concept_allow_external(register.CONFIG))
+        allow_check = tk.Checkbutton(frame, text="외부 주소로 문서 내용 전송 허용 (기본 꺼짐, https만)",
+                                     variable=allow_var)
+        allow_check.pack(anchor="w")
+
+        thr_row = tk.Frame(frame)
+        thr_row.pack(anchor="w", pady=(4, 0))
+        tk.Label(thr_row, text="신뢰도 기준(0~1, 이보다 낮은 개념은 버림):").pack(side="left")
+        threshold_entry = tk.Entry(thr_row, width=6, justify="right")
+        threshold_entry.insert(0, f"{vision_models.concept_threshold(register.CONFIG):g}")
+        threshold_entry.pack(side="left", padx=(6, 0))
+
+        btn_row = tk.Frame(frame)
+        btn_row.pack(anchor="w", pady=(6, 2))
+        check_btn = ui_theme.make_button(btn_row, "점검", None, kind="primary")
+        check_btn.pack(side="left")
+        trial_btn = ui_theme.make_button(btn_row, "시험 추출", None)
+        trial_btn.pack(side="left", padx=(6, 0))
+        save_btn = ui_theme.make_button(btn_row, "저장", None)
+        save_btn.pack(side="left", padx=(6, 0))
+        _add_tooltip(trial_btn, "프로그램에 들어 있는 짧은 시험 문장 하나로 추출해 봅니다. 실제 문서는 보내지 않습니다.")
+
+        hint_label = wrap_label(tk.Label(frame, text="", anchor="w", justify="left", fg=ui_theme.TEXT,
+                                         font=(KOREAN_FONT, 9)))
+        hint_label.pack(fill="x")
+        copy_btn = ui_theme.make_button(frame, "명령 복사", None)
+        skipped_label = wrap_label(tk.Label(frame, text="", anchor="w", justify="left", fg=ui_theme.SUBTEXT,
+                                            font=(KOREAN_FONT, 9)))
+        skipped_label.pack(fill="x", pady=(4, 0))
+        skipped_clear_btn = ui_theme.make_button(frame, "건너뛴 문서 목록 비우기", None)
+
+        app_state = self._concept_state()
+        local = {"provider": saved.provider, "busy": False, "trial": None, "last": None, "seq": 0}
+        w = {"frame": frame, "box": box, "stripe": stripe, "head_label": head_label, "body_label": body_label,
+             "enable_btn": enable_btn, "disable_btn": disable_btn, "provider_var": provider_var,
+             "provider_box": provider_box, "url_entry": url_entry, "scope_label": scope_label,
+             "model_var": model_var, "model_box": model_box, "key_entry": key_entry, "allow_var": allow_var,
+             "threshold_entry": threshold_entry, "check_btn": check_btn, "trial_btn": trial_btn,
+             "save_btn": save_btn, "hint_label": hint_label, "skipped_label": skipped_label, "state": local,
+             "transfer_note": transfer_note}
+        self.concept_widgets = w
+
+        def current_provider() -> str:
+            label = provider_var.get()
+            for k in keys:
+                if vision_models.provider_label(k) == label:
+                    return k
+            return keys[0]
+
+        def set_entry(entry, value):
+            entry.config(state="normal")
+            entry.delete(0, "end")
+            entry.insert(0, value)
+
+        def form_settings() -> vision_models.RoleSettings:
+            provider = current_provider()
+            return vision_models.RoleSettings(role, provider, vision_models.normalize_base_url(provider, url_entry.get()),
+                                              model_var.get().strip(),
+                                              "" if provider == "ollama" else key_entry.get())
+
+        def saved_settings() -> vision_models.RoleSettings:
+            return register.image_model_settings(role)
+
+        def show_scope():
+            url = url_entry.get().strip()
+            scope = vision_models.host_scope(url)
+            text = "범위: " + vision_models.CONCEPT_SCOPE_LABELS.get(scope, "외부")
+            color = {vision_models.SCOPE_LOCAL: ui_theme.SUCCESS,
+                     vision_models.SCOPE_PRIVATE: ui_theme.WARNING}.get(scope, ui_theme.DANGER)
+            blocked = vision_models.concept_blocked_reason(url) if url else ""
+            if blocked:
+                text, color = "✗ " + blocked, ui_theme.DANGER
+            elif scope == vision_models.SCOPE_PUBLIC:
+                text += " (전송 허용을 켜야 쓰고, https만)"
+            scope_label.config(text=text, fg=color)
+
+        def current_check():
+            """화면에 보일 점검 결과: 시험 추출/점검 결과 중 지금 입력값과 같은 설정에 대한 것만."""
+            sig = vision_models.concept_signature(form_settings(), allow_var.get())
+            for check in (local["last"], app_state["check"]):
+                if check is not None and check.signature == sig:
+                    return check
+            return None
+
+        def refresh_box(step: str = ""):
+            if not frame.winfo_exists():
+                return
+            enabled = vision_models.concept_enabled(register.CONFIG)
+            kind, lines = vision_models.concept_status_view(
+                enabled=enabled, settings=form_settings(), check=current_check(),
+                checking=local["busy"] or app_state["checking"], step=step)
+            stripe_color, soft = self._CONCEPT_BOX_COLORS[kind]
+            for widget in (box, box_inner, head_label, body_label):
+                widget.config(bg=soft)
+            stripe.config(bg=stripe_color)
+            head_label.config(text=lines[0], fg=stripe_color)
+            body_label.config(text="\n".join(lines[1:]))
+            toggle_note.config(text="현재: 사용 중" if enabled else "현재: 사용 안 함")
+            disable_btn.config(state="normal" if enabled else "disabled")
+            enable_btn.config(state="normal" if (not enabled and can_enable()) else "disabled")
+            show_skipped()
+
+        def can_enable() -> bool:
+            """켜기: 저장된 설정으로 [시험 추출]을 통과했고 화면 입력이 저장값과 같을 때만."""
+            trial = local["trial"]
+            if trial is None or not trial.usable:
+                return False
+            saved_sig = vision_models.concept_signature(saved_settings(),
+                                                        vision_models.concept_allow_external(register.CONFIG))
+            form_sig = vision_models.concept_signature(form_settings(), allow_var.get())
+            return trial.signature == saved_sig == form_sig
+
+        def show_skipped():
+            module = sys.modules.get("concept_extract")  # 켜지 않았으면 import하지 않는다
+            items = module.SKIPPED.items() if module is not None else []
+            if not items:
+                skipped_label.config(text="")
+                skipped_clear_btn.pack_forget()
+                return
+            names = ", ".join(item.name for item in items[-5:])
+            more = f" 외 {len(items) - 5}개" if len(items) > 5 else ""
+            skipped_label.config(text=f"개념 분류를 건너뛴 문서 {len(items)}개: {names}{more}\n"
+                                      f"사유(마지막): {items[-1].reason}")
+            skipped_clear_btn.pack(anchor="w", pady=(2, 0), after=skipped_label)
+
+        def clear_skipped():
+            module = sys.modules.get("concept_extract")
+            if module is not None:
+                module.SKIPPED.clear()
+            show_skipped()
+
+        def show_hint(check):
+            text, cmd = "", ""
+            if check is not None and check.headline == "모델 없음":
+                cmd = vision_models.model_pull_command(current_provider(), model_var.get())
+            if check is not None and check.kind == vision_models.STATUS_FAIL and check.headline.startswith("LLM 서버"):
+                p = vision_models.PROVIDERS.get(current_provider())
+                if p is not None and p.download_url:
+                    text = "설치가 안 되어 있으면: " + p.download_url
+            hint_label.config(text=text)
+            if cmd:
+                copy_btn.config(text=f"복사: {cmd}",
+                                command=lambda: self._copy_to_clipboard(copy_btn, cmd, f"복사: {cmd}"))
+                copy_btn.pack(anchor="w", pady=(2, 0), after=hint_label)
+            else:
+                copy_btn.pack_forget()
+
+        def show_fields(provider: str, initial: bool = False):
+            same = provider == saved.provider
+            set_entry(url_entry, saved.url if same else vision_models.default_url(provider))
+            if not initial:
+                model_var.set(saved.model if same else "")
+            model_box.config(values=[])
+            key_ok = provider != "ollama"
+            set_entry(key_entry, saved.api_key if (same and key_ok) else "")
+            key_entry.config(state="normal" if key_ok else "disabled")
+            default_btn.config(state="normal" if vision_models.default_url(provider) else "disabled")
+            local["provider"] = provider
+            on_change()
+
+        def on_change(*_args):
+            local["seq"] += 1  # 진행 중인 점검 결과는 화면에 덮어쓰지 않게(설정이 바뀜)
+            show_scope()
+            hint_label.config(text="")
+            copy_btn.pack_forget()
+            refresh_box()
+
+        def run(trial: bool):
+            if local["busy"]:
+                return
+            settings = form_settings()
+            allow = allow_var.get() is True
+            if trial:
+                # [시험 추출]: 짧은 고정 문장을 보낸다(실제 문서 아님). 이 PC가 아닌 주소면 한 번 확인.
+                if vision_models.is_external(settings.url) and not messagebox.askyesno(
+                        "개념 추출 시험", "이 PC가 아닌 LLM 서버로 프로그램에 들어 있는 시험 문장 1개를 보냅니다"
+                                       "(실제 문서는 보내지 않음). 계속할까요?",
+                        icon="warning", default="no", parent=win):
+                    return
+                threshold = vision_models.concept_threshold(register.CONFIG)
+
+                def job():
+                    import concept_extract  # [시험 추출]을 눌렀을 때만
+                    return concept_extract.trial_extract(settings, allow, threshold=threshold)
+            else:
+                def job():
+                    return vision_models.concept_check(settings, allow)
+            local["busy"] = True
+            seq = local["seq"]
+            for b in (check_btn, trial_btn, refresh_btn):
+                b.config(state="disabled")
+            refresh_box("시험 추출" if trial else "서버 연결·모델 확인")
+            self._run_in_worker(win, job, lambda result: done(seq, trial, result))
+
+        def done(seq, trial, result):
+            if not frame.winfo_exists():
+                return
+            local["busy"] = False
+            for b in (check_btn, trial_btn, refresh_btn):
+                b.config(state="normal")
+            if isinstance(result, BaseException):
+                result = vision_models.ConceptCheck(vision_models.STATUS_FAIL, "점검 실패",
+                                                    f"점검 중 오류({type(result).__name__})", time.time(),
+                                                    signature=vision_models.concept_signature(
+                                                        form_settings(), allow_var.get()))
+            if seq == local["seq"]:
+                local["last"] = result
+                if trial:
+                    local["trial"] = result
+                if result.signature == vision_models.concept_signature(
+                        saved_settings(), vision_models.concept_allow_external(register.CONFIG)):
+                    app_state["check"] = result  # 저장된 설정의 결과만 등록 후 판단에 쓴다
+                if result.models:
+                    model_box.config(values=result.models)
+                show_hint(result)
+            refresh_box()
+
+        def save():
+            provider = current_provider()
+            url = vision_models.normalize_base_url(provider, url_entry.get())
+            valid, reason = vision_models.validate_concept_url(url)
+            if not valid:
+                messagebox.showwarning("저장하지 않음", reason, parent=win)
+                return
+            try:
+                threshold = float(threshold_entry.get().strip())
+            except ValueError:
+                threshold = -1.0
+            if not (0.0 <= threshold <= 1.0):
+                messagebox.showwarning("저장하지 않음", "신뢰도 기준은 0~1 사이 숫자로 입력하세요.", parent=win)
+                return
+            old = saved_settings()
+            # '외부 전송 허용'을 새로 켜는 저장도 확인창을 띄운다(QA L6)
+            newly_allowed = allow_var.get() is True and not vision_models.concept_allow_external(register.CONFIG)
+            unchanged = provider == old.provider and url == old.url and not newly_allowed
+            warning = vision_models.concept_save_warning(url)
+            if warning and not unchanged and not messagebox.askyesno(
+                    "LLM 서버로 문서 본문 전송", warning, icon="warning", default="no", parent=win):
+                return
+            ok, msg = register.save_concept_settings(provider, url, model_var.get(), key_entry.get(),
+                                                     allow_var.get() is True, threshold)
+            if msg:
+                messagebox.showwarning("저장하지 않음", msg, parent=win)
+                return
+            saved.provider, saved.url, saved.model = provider, url, model_var.get().strip()
+            saved.api_key = "" if provider == "ollama" else key_entry.get()
+            app_state["check"] = None  # 설정이 바뀌었을 수 있어 등록 후 판단용 점검 결과는 초기화(재점검 필요)
+            self._log_config_saved(f"개념 추출({vision_models.provider_label(provider)}"
+                                   + (f" / {saved.model}" if saved.model else "") + ")", ok)
+            refresh_box()
+
+        def enable():
+            if not can_enable():
+                messagebox.showinfo("개념 추출 켜기", "먼저 [저장]한 설정으로 [시험 추출]을 통과해야 켤 수 있습니다.",
+                                    parent=win)
+                return
+            ok = register.set_concept_enabled(True)
+            app_state["check"] = local["trial"]
+            local["last"] = local["trial"]
+            self._log_config_saved("개념 추출 켬", ok)
+            refresh_box()
+
+        def disable():
+            ok = register.set_concept_enabled(False)
+            self._log_config_saved("개념 추출 끔", ok)
+            refresh_box()
+
+        provider_box.bind("<<ComboboxSelected>>", lambda e: show_fields(current_provider()))
+        default_btn.config(command=lambda: (set_entry(url_entry, vision_models.default_url(current_provider())),
+                                            on_change()))
+        url_entry.bind("<KeyRelease>", on_change)
+        url_entry.bind("<FocusOut>", on_change)  # 마우스로 붙여 넣은 경우
+        key_entry.bind("<KeyRelease>", on_change)
+        model_var.trace_add("write", on_change)
+        allow_var.trace_add("write", on_change)
+        check_btn.config(command=lambda: run(False))
+        refresh_btn.config(command=lambda: run(False))
+        trial_btn.config(command=lambda: run(True))
+        save_btn.config(command=save)
+        enable_btn.config(command=enable)
+        disable_btn.config(command=disable)
+        skipped_clear_btn.config(command=clear_skipped)
+        w["refresh"] = refresh_box  # 시작 점검이 끝나면 _refresh_concept_box_if_open이 부른다
+        show_fields(saved.provider, initial=True)
+
     def _run_in_worker(self, win, job, on_done):
         """job()을 작업 스레드에서 돌리고, 결과(또는 예외)를 Tk 메인 스레드에서 on_done(result)으로 넘긴다."""
         result_q: queue.Queue = queue.Queue()
@@ -3442,6 +3902,26 @@ class App:
             "• 디스크: 모델 크기만큼 여유 공간이 필요합니다.\n",
         ):
             put(line, "bullet")
+
+        put("개념 추출 (4.7.0, 기본 사용 안 함)\n", "h2")
+        put("같은 탭 아래쪽 '개념 추출' 구역은 등록이 끝난 문서 조각을 LLM이 읽고 회사 개념 목록 안에서 골라 표시하는 "
+            "기능입니다. 기본은 '사용 안 함'이며, 켜지 않으면 점검·LLM 호출·서버 요청을 전혀 하지 않아 지금과 똑같이 "
+            "동작합니다.\n")
+        put("켜면 문서 조각의 본문(글자 내용)이 설정한 LLM 서버로 전송됩니다. 기본 주소는 이 PC(Ollama, "
+            "http://localhost:11434)입니다. 외부(인터넷·이름 주소)는 '외부 주소로 문서 내용 전송 허용'을 켠 경우에만 "
+            "https로 씁니다. 링크 로컬·클라우드 메타데이터(169.254.x.x 등)·0.0.0.0·멀티캐스트 주소는 쓸 수 없습니다.\n",
+            "warn")
+        for line in (
+            "① 프로그램·주소·모델 고르기 → ② [저장] → ③ [점검](서버 실행·모델 설치 확인, 문서는 보내지 않음) → "
+            "④ [시험 추출](프로그램에 들어 있는 짧은 시험 문장 하나만 보냄) → ⑤ 통과하면 [켜기]\n",
+            "상태 박스: 초록 ✓ 정상 / 주황 ! 주의(모델 없음·외부 주소 허용 필요) / 빨강 ✗ 실패(서버 꺼짐·인증 실패·"
+            "쓸 수 없는 주소) / 회색 – 사용 안 함·점검 전 / 파랑 … 점검 중. 엔진·범위(이 PC/사내/외부)·모델·마지막 "
+            "점검 시각·사유를 함께 보여 주며 API 키와 문서 내용은 표시하지 않습니다.\n",
+            "API 키는 config.json에 평문으로 저장됩니다. 점검에 실패하면 개념 분류만 건너뛰고 등록은 그대로 합니다.\n",
+            "서버(게이트웨이)의 개념 기능이 아직 배포되지 않아, 지금은 켜도 실제 분류는 하지 않고 등록한 파일을 "
+            "'건너뜀'으로만 기록합니다(같은 구역에 목록 표시, 프로그램을 닫으면 지워짐).\n",
+        ):
+            put(line, "step")
 
         put("자주 나는 문제\n", "h2")
         for title, body in (
@@ -4767,6 +5247,10 @@ class App:
                 except Exception:  # noqa: BLE001 - 등록 결과는 이미 끝남, 휴지통 단계 오류만 알림
                     app_logger.exception("원본 휴지통 이동 중 오류")
                     self.log("[휴지통] 오류로 휴지통 이동을 마치지 못했습니다(남은 원본은 그대로 있음 - 위 기록 참고).")
+            try:
+                self._concept_after_registration(run_report, aborted)  # 4.7.0: 꺼져 있으면 바로 끝
+            except Exception:  # noqa: BLE001 - 개념 분류 기록 오류는 등록 결과에 영향 없음
+                app_logger.exception("개념 분류 기록 중 오류")
             # 4.5.0: [실패 파일 다시 시도] 대상(실패 + 중지·중단으로 시작 안 함). 휴지통 설정도 함께 기억해, 다시 시도로
             # 성공한 파일은 그때 같은 규칙으로 옮긴다.
             retry_state = None

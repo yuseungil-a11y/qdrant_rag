@@ -1059,6 +1059,32 @@ def save_image_model_settings(role: str, provider: str, url: str, model: str, ap
     return written, ""
 
 
+def save_concept_settings(provider: str, url: str, model: str, api_key: str = "", allow_external: bool = False,
+                          threshold: float | None = None) -> tuple[bool, str]:
+    """4.7.0: 설정 화면 "개념 추출" 저장(켜기/끄기는 set_concept_enabled). (저장 성공, 안내 문구 - 있으면 저장 안 함).
+    이 PC 밖 주소의 확인창은 호출하는 화면(gui.py)이 저장 전에 띄운다. 키는 평문으로 저장된다(화면에 안내)."""
+    if provider not in vision_models.CONCEPT_PROVIDER_KEYS:
+        return False, "고를 수 없는 프로그램입니다."
+    url = vision_models.normalize_base_url(provider, url) or vision_models.default_url(provider)
+    ok, reason = vision_models.validate_concept_url(url)
+    if not ok:
+        return False, reason
+    updates = vision_models.config_updates_for(vision_models.ROLE_CONCEPT, provider, url, model, api_key)
+    updates["concept_allow_external"] = allow_external is True
+    if threshold is not None:
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not (0.0 <= threshold <= 1.0):
+            return False, "신뢰도 기준은 0~1 사이 숫자로 입력하세요."
+        updates["concept_threshold"] = float(threshold)
+    CONFIG.update(updates)
+    return write_config_file(CONFIG), ""
+
+
+def set_concept_enabled(enabled: bool) -> bool:
+    """4.7.0: 개념 추출 켜기/끄기(JSON true/false로 저장). False면 파일 저장은 안 됐지만 이번 실행에는 적용."""
+    CONFIG["concept_enabled"] = enabled is True
+    return write_config_file(CONFIG)
+
+
 def tesseract_status() -> tuple[bool, str]:
     """(사용 가능, 설명). 한국어 데이터(kor) 여부도 확인한다(실행 파일을 한 번 호출 - 작업 스레드에서)."""
     if not OCR_LIB_AVAILABLE:

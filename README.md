@@ -124,6 +124,21 @@ Tesseract나 Ollama가 설치/실행되어 있지 않으면 해당 기능만 조
   뒤에 멈춘다.
 - 설명 그림: `py -3.13 tools\make_model_images.py` → `help_images/model_*.png`.
 
+### 개념 추출 (4.7.0, 기본 사용 안 함, `concept_extract.py`)
+
+등록이 끝난 문서 조각을 LLM이 읽고 서버가 정한 회사 개념 목록(통제 어휘) 안에서 고르는 기능의 클라이언트 쪽 1차 구현.
+**기본은 사용 안 함** - `concept_enabled`가 JSON `true`일 때만 켜지며, 꺼져 있으면 점검·LLM 호출·서버 요청을 전혀 하지 않는다.
+GUI [설정...] > "이미지 처리 모델" 탭 아래 "개념 추출" 구역에서 엔진(Ollama 기본, LM Studio/Jan/llama.cpp/사용자 지정 OpenAI
+호환)·주소·모델·API 키를 고르고 [점검] → [시험 추출](내장 시험 문장 1개만 전송) → [켜기].
+
+- 켜면 문서 조각 본문이 설정한 LLM 서버로 전송된다. 외부(인터넷·호스트 이름) 주소는 `concept_allow_external`(기본 false)을
+  켠 경우에만 https로. 링크 로컬·클라우드 메타데이터·0.0.0.0/8·멀티캐스트·브로드캐스트·비표준 IP 표기·비ASCII 호스트는 거부.
+- 응답은 어휘 안의 이름만 채택, 신뢰도 `concept_threshold`(기본 0.5) 미만은 버림, 근거 구절(30자 이내)이 원문에 없으면
+  `evidence_ok=false`. 동시 호출 1건.
+- API 키는 `config.json`에 평문 저장(화면에 안내). 로그·화면에 키·문서 본문을 남기지 않는다.
+- 서버(게이트웨이 4.28.0)의 개념 어휘 제공·태그 수신이 배포되기 전이라, 지금은 켜도 실제 분류는 하지 않고 등록한 파일을
+  "건너뜀"으로만 기록한다(설정 화면에 목록, 메모리에만 보관).
+
 ## 문서 메타정보
 
 GUI "벡터저장소 파일등록" 상자의 "메타정보" 영역 값이 모든 등록 방식(파일/폴더/드래그 앤 드롭/텍스트 붙여넣기)의 텍스트·이미지 청크 metadata에 저장됨. 텍스트 청크의 기본 키(`source`, `title`, `type`, `chunk_index`)는 그대로임.
@@ -166,6 +181,9 @@ CLI(`python register.py`)는 입력 항목 없이 등록하며 자동 항목만 
   "ocr_provider": "tesseract (4.3.0: tesseract / ollama / lmstudio / jan / llamacpp)",
   "ocr_url": "", "ocr_model": "", "ocr_api_key": "",
   "tesseract_cmd": "Tesseract 실행 파일 경로",
+  "concept_enabled": "4.7.0: 개념 추출 사용 여부 - JSON true일 때만 켬(없으면 꺼짐)",
+  "concept_provider": "ollama (ollama / lmstudio / jan / llamacpp / custom)", "concept_url": "", "concept_model": "",
+  "concept_api_key": "평문 저장", "concept_allow_external": false, "concept_threshold": 0.5,
   "process_images": "y",
   "image_min_page_percent": "33.33 (4.4.0: 배치 넓이가 페이지의 이 % 이상인 그림만 처리, 0이면 제한 없음)",
   "store_image_base64": "y",
