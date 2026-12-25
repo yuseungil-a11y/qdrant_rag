@@ -850,8 +850,9 @@ def concept_complete(settings: RoleSettings, prompt: str, *, max_tokens: int = 4
     if p.kind == KIND_OLLAMA:
         data = _request_json("POST", base + "/api/generate", timeout=timeout, strict=True,
                              max_bytes=CONCEPT_MAX_RESPONSE_BYTES,
+                             # think=False: qwen3.5 같은 추론 모델은 생각에 num_predict를 다 써 빈 답을 준다(4.7.1)
                              json_body={"model": model, "prompt": prompt, "stream": False, "format": "json",
-                                        "options": {"temperature": 0, "num_predict": max_tokens}})
+                                        "think": False, "options": {"temperature": 0, "num_predict": max_tokens}})
         if not isinstance(data, dict):
             raise ModelServerError(ERR_BAD_RESPONSE, "응답 형식을 알 수 없음")
         return str(data.get("response") or "")
