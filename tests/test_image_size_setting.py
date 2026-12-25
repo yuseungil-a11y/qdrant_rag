@@ -49,7 +49,7 @@ class SettingGuiTest(GuiCase):
             p.start()
             self.patches.append(p)
         self.app._run_in_worker = lambda *a: None
-        self.app.open_settings_dialog(initial_tab=3)
+        self.app.open_settings_dialog(initial_tab=gui.App._SETTINGS_TAB_IMAGE)
         self.root.update_idletasks()
         return self.app.image_size_widgets
 

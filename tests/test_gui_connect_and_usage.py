@@ -252,7 +252,7 @@ class GuiHelpTest(unittest.TestCase):
             self.assertIn(word, body, word)
 
     def test_settings_image_model_tab(self):
-        self.app.open_settings_dialog(initial_tab=3)
+        self.app.open_settings_dialog(initial_tab=gui.App._SETTINGS_TAB_IMAGE)
         self.root.update_idletasks()
         win = self.app.settings_window
         nb = [w for w in _walk(win) if isinstance(w, gui.ttk.Notebook)][0]

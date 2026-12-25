@@ -103,7 +103,9 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
-    ("4.7.1", "개념 추출에서 생각(추론)하는 모델(qwen3.5 등)을 고르면 [시험 추출]이 형식 오류로 실패하던 문제 수정"),
+    ("4.7.1", "개념 추출에서 생각(추론)하는 모델(qwen3.5 등)을 고르면 [시험 추출]이 형식 오류로 실패하던 문제 수정, "
+              "개념 추출 구역을 설정의 별도 탭('개념 추출', 이미지 처리 모델 탭 바로 뒤)으로 분리, 메인 화면 키 상태 줄 "
+              "아래에 개념 추출 사용 여부·연결 상태 줄 추가(마우스를 올리면 설명, 누르면 개념 추출 탭 열림)"),
     ("4.7.0", "설정 > 이미지 처리 모델 탭에 '개념 추출' 구역 추가(기본 사용 안 함 - 켜지 않으면 점검·LLM 호출·서버 요청을 전혀 하지 않음): 이 PC의 LLM(기본 Ollama) 연결 상태를 색과 글자로 보여 주는 상태 박스, [점검]·[시험 추출], 문서 본문이 LLM으로 전송된다는 경고와 외부 주소 전송 허용(기본 꺼짐). 서버 개념 기능 배포 전이라 켜도 실제 분류는 하지 않고 '건너뜀'으로만 기록"),
     ("4.6.0", "머리말 아래에 \"AI(Claude) 연결 방법은 [도움말]을 참고하세요\" 안내 줄과 [VS Code 연결 방법]·[Claude 데스크톱 연결]·[매뉴얼] 링크 추가, 도움말에 'Claude 데스크톱에 RAG 저장소 연결하기' 안내 추가"),
     ("4.5.1", "문서 속 그림을 꺼낼 때 투명도를 적용(PDF 그림자가 검은 그림으로 저장되던 문제 수정), 색이 거의 한 가지뿐인 그림과 빈 단색 상자는 건너뛰고 진행 로그에 개수 표시"),
@@ -231,6 +233,22 @@ class _Tooltip:
             tw, text=self.text, justify="left", bg="#ffffe0", fg="#333333",
             relief="solid", borderwidth=1, font=(KOREAN_FONT, 9), wraplength=420,
         ).pack(ipadx=6, ipady=4)
+
+    def set_text(self, text: str):
+        """4.7.1: 설명 글자를 바꾼다. 떠 있는 창이 있으면 그 글자도 바로 바꾸고(빈 글자면 닫음), 없으면 다음에 뜰 때 적용."""
+        self.text = text
+        tw = self.tip_window
+        if tw is None:
+            return
+        if not text:
+            self._hide()
+            return
+        try:
+            for child in tw.winfo_children():
+                if isinstance(child, tk.Label):
+                    child.config(text=text)
+        except tk.TclError:  # 창이 이미 닫힘
+            self.tip_window = None
 
     def _hide(self, event=None):
         if self._after_id:
@@ -658,6 +676,26 @@ class App:
             "공용": _Tooltip(self.shared_key_status_label, ""),
             "전략기획실": _Tooltip(self.proposal_key_status_label, ""),
         }
+
+        # 4.7.1(사용자 요청: "메인화면에 온톨로지 사용 유무와 연결상태 체크해") - 키 상태 줄 바로 아래 한 줄. 누르면
+        # 설정 > '개념 추출' 탭이 열리는 링크(4.6.0 안내 줄 링크와 같은 방식, 포커스 테두리 포함). 표시는 설정값과
+        # 이미 받은 점검 결과만 읽는 순수 표시라 꺼져 있으면 점검·LLM 호출·서버 요청이 없다(_refresh_concept_main_status).
+        concept_bar = tk.Frame(root, bg=PAGE)
+        concept_bar.pack(side="top", fill="x", padx=px(14), pady=(px(2), 0))
+        self.concept_main_label = tk.Label(
+            concept_bar, text="개념 추출: – 사용 안 함", fg=ui_theme.SUBTEXT, bg=PAGE, cursor="hand2", takefocus=1,
+            font=(KOREAN_FONT, 8, "underline"), anchor="w", justify="left", highlightthickness=1,
+            highlightcolor=ui_theme.ACCENT, highlightbackground=PAGE)
+        self.concept_main_label.pack(side="left", anchor="w")
+        # 줄에는 상태(색+기호+글자)와 엔진·범위·모델을 바로 보이고, 설명(뜻·사유·마지막 점검·해결 방법)은 기존
+        # _Tooltip(테두리 없는 작은 창, focus·grab 없음)으로. 누르거나(창이 열림) 메인 창을 옮기면 바로 닫는다.
+        self._concept_main_tooltip = _Tooltip(self.concept_main_label, "")
+        for seq in ("<Button-1>", "<Return>", "<space>"):
+            self.concept_main_label.bind(seq, self._on_concept_main_click)
+        root.bind("<Configure>", lambda e: self._concept_main_tooltip._hide() if e.widget is root else None,
+                  add="+")
+        concept_bar.bind("<Configure>", lambda e: self.concept_main_label.config(wraplength=max(e.width - 8, 150)))
+        self._refresh_concept_main_status()
 
         # 사용자 요청: "UI 상단에 등록된 자료 총 처리 시간 표시해줘" - 등록 중엔 1초마다
         # 갱신되며 실시간으로 올라가고, 끝나면 그 시점 값에 멈춘 채로(다음 등록 시작 전까지)
@@ -2174,7 +2212,10 @@ class App:
     # (3) RAG 저장소를 데스크톱 앱에 붙이는 방법으로 이 프로그램에 있는 것은 VS Code 안내 방법 B와 같은 claude.ai
     # 커넥터 등록뿐이며, 이것도 확인하지 못한 방법이라 "(확인 필요)"로 표시한다. 설정 파일에 원격 주소를 직접 넣는
     # 방식은 이 프로그램이 지원하지 않고 근거도 없어 안내하지 않는다.
-    _SETTINGS_TAB_MCP = 2  # open_settings_dialog의 탭 순서: Qdrant 저장소, 위키(문서등록), MCP 연동, 이미지 처리 모델
+    # open_settings_dialog의 탭 순서: Qdrant 저장소, 위키(문서등록), MCP 연동, 이미지 처리 모델, 개념 추출(4.7.1에서 분리)
+    _SETTINGS_TAB_MCP = 2
+    _SETTINGS_TAB_IMAGE = 3
+    _SETTINGS_TAB_CONCEPT = 4
 
     def _show_connect_desktop_help(self):
         g = self._open_guide_window("Claude 데스크톱에 RAG 저장소 연결하기",
@@ -2427,11 +2468,18 @@ class App:
              "있습니다."),
             ("설정...", "저장소 주소(개인·공용·전략기획실), 위키 계정(위키(문서등록) 탭 한 곳에서만 입력 - 저장하면 Claude 데스크톱의 "
              "MediaWiki 연결에도 함께 반영되고, Claude 앱을 재시작해야 적용), Claude 데스크톱 MCP 연동, 이미지 처리 모델(글자 읽기·"
-             "그림 설명 프로그램)을 바꿉니다. 이미지 처리 모델은 [도움말] > '이미지 처리 모델 연결 방법'을 보세요. "
-             "같은 탭의 '개념 추출'(기본 꺼짐)은 등록한 문서 조각을 LLM으로 회사 개념 목록에 분류하는 기능으로, "
-             "[저장] → [시험 추출] 통과 뒤 [켜기]를 눌러야 동작합니다. "
+             "그림 설명 프로그램), 개념 추출을 탭별로 바꿉니다(탭 순서: Qdrant 저장소 · 위키(문서등록) · MCP 연동 · 이미지 "
+             "처리 모델 · 개념 추출). 이미지 처리 모델은 [도움말] > '이미지 처리 모델 연결 방법'을 보세요. "
+             "'개념 추출'(기본 꺼짐, 별도 탭)은 등록한 문서 조각을 LLM으로 회사 개념 목록에 분류하는 기능으로, "
+             "[저장] → [시험 추출] 통과 뒤 [켜기]를 눌러야 동작합니다. 한 번 설정하고 켜면 config.json에 저장돼 프로그램을 "
+             "다시 실행해도 유지됩니다(자세한 방법은 같은 도움말의 '개념 추출' 절). "
              "입력을 마치거나 [저장]·[연결 확인]을 누르면 칸 아래에 '✓ 연결 정상' / '✗ 연결 실패: 원인'이 나옵니다(실패해도 "
              "저장은 됨, 비밀번호는 칸을 벗어날 때만 확인)."),
+            ("개념 추출 상태 줄 (4.7.1)", "위쪽 키 상태 줄 바로 아래에 '개념 추출: – 사용 안 함'(회색, 기본)이 보입니다. "
+             "켜 두면 연결 상태(초록 ✓ 정상 / 주황 ! 주의 / 빨강 ✗ 실패 / 파랑 … 점검 중 / 회색 – 점검 전)와 "
+             "엔진·범위·모델을 색과 기호로 바로 보여 줍니다. 마우스를 올리면 그 상태의 뜻·사유·마지막 점검 시각·해결 "
+             "방법이 설명으로 뜨고, 누르면(또는 Tab으로 옮겨 Enter) 설정 > '개념 추출' 탭이 열립니다. 꺼져 있으면 점검·LLM "
+             "호출을 하지 않고 저장된 설정만 읽어 표시합니다."),
             ("업데이트", "새 버전이 있으면 위쪽 둘째 줄 오른쪽에 '▲ 새 버전 있음'이 깜박입니다. 누르면 설치됩니다. "
              "안 보이면 [도움말] > '업데이트 확인/설치'."),
             ("VS Code의 Claude에서 쓰기", "[도움말] > 'VS Code의 Claude에 RAG 저장소 연결하기'를 따라 하세요. 머리말 "
@@ -2781,6 +2829,8 @@ class App:
 
         # --- 탭 4 (4.3.0): 이미지 처리 모델(글자 읽기 / 그림 설명) ---
         self._build_image_model_tab(notebook, win)
+        # --- 탭 5 (4.7.1): 개념 추출 - 예전에는 이미지 처리 모델 탭 안의 구역이었음(동작·설정 키는 그대로) ---
+        self._build_concept_tab(notebook, win)
 
         tk.Button(win, text="닫기", command=win.destroy).pack(anchor="e", padx=10, pady=(0, 10))
 
@@ -2825,6 +2875,40 @@ class App:
         self.image_size_widgets = self._build_image_size_section(body)
         for role in (vision_models.ROLE_OCR, vision_models.ROLE_CAPTION):
             self._build_image_model_section(body, role, win)
+
+    def _build_concept_tab(self, notebook, win):
+        """4.7.1: 설정 > '개념 추출' 탭(이미지 처리 모델 탭 바로 뒤). 내용은 _build_concept_section 그대로이며,
+        탭을 만들거나 바꿀 때 개념 모듈(concept_extract)을 import하지 않는다(별도 창·grab·focus 처리 없음)."""
+        outer = tk.Frame(notebook)
+        notebook.add(outer, text="개념 추출")
+        intro = tk.Label(
+            outer,
+            text="등록한 문서 조각을 LLM으로 회사 개념 목록에 분류하는 기능입니다(기본 꺼짐). [저장] → [시험 추출] 통과 "
+                 "→ [켜기] 순서로 켭니다. 저장한 설정과 켜기/끄기 상태는 config.json에 저장돼 프로그램을 다시 실행해도 "
+                 "유지됩니다.",
+            fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9), anchor="w", justify="left", wraplength=600)
+        intro.pack(fill="x", padx=10, pady=(8, 2))
+
+        def wrap_intro(e, lb=intro):  # 창 폭에 맞춰 줄바꿈(글자 잘림 방지), 2px 이하 차이는 무시
+            value = max(e.width - 8, 200)
+            if abs(int(lb.cget("wraplength") or 0) - value) > 2:
+                lb.config(wraplength=value)
+
+        intro.bind("<Configure>", wrap_intro)
+        top_row = tk.Frame(outer)
+        top_row.pack(fill="x", padx=10, pady=(0, 4))
+        ui_theme.make_button(top_row, "매뉴얼 열기 (이미지 처리 모델 연결 방법 - 개념 추출 절)",
+                             self._show_model_connect_guide, kind="ghost").pack(side="left")
+
+        canvas = tk.Canvas(outer, highlightthickness=0)
+        scrollbar = tk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True, padx=(10, 0))
+        body = tk.Frame(canvas)
+        body_window = canvas.create_window((0, 0), window=body, anchor="nw")
+        body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfig(body_window, width=e.width))
         self._build_concept_section(body, win)  # 4.7.0: 개념 추출(기본 사용 안 함)
 
     # 4.4.1: "추출할 이미지 크기" 선택지 (표시 이름, 페이지 대비 %). 마지막은 직접 입력.
@@ -3258,8 +3342,9 @@ class App:
         return text, ui_theme.WARNING, "모델 설치 여부를 확인하지 못했습니다(API 키가 필요한 설정인지 확인).", ""
 
     # ------------------------------------------------------------------
-    # 4.7.0: 설정 > "이미지 처리 모델" 탭 안의 "개념 추출" 구역(기본 사용 안 함). 별도 창·grab·focus 처리 없이 기존 탭 안에만
-    # 만든다. 상태 판정은 vision_models.concept_status_view(순수 함수), 점검은 vision_models.concept_check(GET 모델 목록만),
+    # 4.7.0: 설정 > "개념 추출" 구역(기본 사용 안 함). 4.7.1부터 이미지 처리 모델 탭에서 분리한 별도 탭 "개념 추출" 안에
+    # 만든다(_build_concept_tab). 별도 창·grab·focus 처리는 하지 않는다. 상태 판정은
+    # vision_models.concept_status_view(순수 함수), 점검은 vision_models.concept_check(GET 모델 목록만),
     # [시험 추출]만 concept_extract를 import한다(버튼을 눌렀을 때). 키·문서 본문은 화면·로그에 쓰지 않는다.
     # ------------------------------------------------------------------
     _CONCEPT_BOX_COLORS = {  # (띠·기호 색, 연한 배경)
@@ -3278,6 +3363,91 @@ class App:
             self.__dict__["_concept_state_dict"] = state
         return state
 
+    _CONCEPT_MAIN_OFF_TIP = ("사용 안 함 - 개념 추출은 기본 꺼짐입니다. 꺼져 있으면 점검·LLM 호출·서버 요청을 하지 않습니다.\n"
+                             "켜려면: 설정 > 개념 추출 탭에서 [저장] → [시험 추출] 통과 → [켜기] (이 줄을 누르면 열림)")
+    _CONCEPT_MAIN_MEANINGS = {  # 툴팁 첫 줄: 상태가 무슨 뜻인지
+        vision_models.STATUS_OK: "정상 - LLM 서버와 모델을 확인했습니다. 등록이 끝난 문서를 개념 분류할 수 있는 상태입니다.",
+        vision_models.STATUS_WARN: "주의 - 연결은 됐지만 그대로는 쓸 수 없는 부분이 있습니다(모델 없음·외부 주소 허용 필요 등).",
+        vision_models.STATUS_FAIL: "실패 - LLM 서버에 연결하지 못했거나 이 설정을 쓸 수 없습니다. 등록은 그대로 하고 개념 "
+                                   "분류만 건너뜁니다.",
+        vision_models.STATUS_CHECKING: "점검 중 - LLM 서버 실행·모델 설치를 확인하고 있습니다(문서는 보내지 않음).",
+        vision_models.STATUS_OFF: "점검 전 - 켜져 있지만 아직 점검 결과가 없습니다(시작 10초 뒤 자동으로 한 번 점검).",
+    }
+
+    def _concept_main_view(self) -> tuple[str, str, str]:
+        """4.7.1: 메인 화면 개념 추출 줄의 (줄 글자, 색, 툴팁 설명). 줄에는 상태(기호+글자)와 엔진·범위·모델을 바로
+        보이고, 툴팁은 설명(뜻·사유·마지막 점검·해결 방법)만. 설정값과 이미 받은 점검 결과(설정 탭 상태 박스와 같은
+        _concept_state, vision_models.concept_status_view)만 읽는 순수 표시 - 점검·LLM 호출·서버 요청·개념 모듈
+        import를 하지 않는다. 꺼져 있으면 설정값도 읽지 않는다. 키·주소 경로·문서 내용은 넣지 않는다."""
+        if not vision_models.concept_enabled(register.CONFIG):
+            return "개념 추출: – 사용 안 함", ui_theme.SUBTEXT, self._CONCEPT_MAIN_OFF_TIP
+        state = self._concept_state()
+        settings = register.image_model_settings(vision_models.ROLE_CONCEPT)
+        check = state["check"]
+        # 설정 탭 current_check와 같은 규칙: 지금 저장된 설정에 대한 점검 결과만 쓴다(다르면 '점검 전' - QA L-1)
+        saved_sig = vision_models.concept_signature(settings, vision_models.concept_allow_external(register.CONFIG))
+        if check is not None and check.signature != saved_sig:
+            check = None
+        kind, lines = vision_models.concept_status_view(enabled=True, settings=settings, check=check,
+                                                        checking=state["checking"])
+        text = "개념 추출: " + " · ".join([lines[0], lines[1], lines[2]])  # 상태 / 엔진·범위 / 모델
+        tip = [self._CONCEPT_MAIN_MEANINGS.get(kind, "")]
+        if len(lines) > 4:
+            tip.append("사유: " + lines[4])
+        tip.append(lines[3])  # 마지막 점검: 시각
+        if kind == vision_models.STATUS_OK:
+            tip.append("조치: 추가로 할 일은 없습니다.")
+            return text, self._CONCEPT_BOX_COLORS[kind][0], "\n".join(t for t in tip if t)
+        fixes = []
+        headline = check.headline if check is not None else ""
+        if kind == vision_models.STATUS_WARN:
+            if headline == "모델 없음":
+                cmd = vision_models.model_pull_command(settings.provider, settings.model)
+                fixes.append(f"모델을 설치하세요{f'(예: {cmd})' if cmd else ''}. 또는 설정에서 [설치 목록 불러오기]로 "
+                             "설치된 모델을 고르세요.")
+            elif headline == "모델을 고르세요":
+                fixes.append("설정에서 [설치 목록 불러오기]로 모델을 고르고 [저장]하세요.")
+            elif "외부" in headline:
+                fixes.append("이 PC 주소를 쓰거나, 설정에서 '외부 주소로 문서 내용 전송 허용'을 켜고 https 주소를 쓰세요.")
+        elif kind == vision_models.STATUS_FAIL:  # 서버 실행 확인 등은 실패일 때만(QA M-1)
+            if headline.startswith("LLM 서버") or headline.startswith("응답 없음") or headline == "연결 확인 불가":
+                fixes.append("LLM 프로그램(예: Ollama)이 실행 중인지, 설정의 서버 주소·포트가 맞는지 확인하세요.")
+            elif headline == "인증 실패":
+                fixes.append("서버에 API 키(토큰)를 켰다면 설정의 API 키 칸을 확인하세요.")
+            elif headline == "모델 목록을 읽지 못함":  # QA L-2
+                fixes.append("설정의 프로그램(서버 종류: Ollama / OpenAI 호환)이 실제 서버와 맞는지, 서버 주소와 API 키가 "
+                             "맞는지 확인하세요.")
+            elif "외부" in headline or headline == "주소 형식 오류":
+                fixes.append("이 PC 주소를 쓰거나, 설정에서 '외부 주소로 문서 내용 전송 허용'을 켜고 https 주소를 쓰세요.")
+        if kind != vision_models.STATUS_CHECKING:
+            fixes.append("설정 > 개념 추출 탭에서 [점검]으로 다시 확인할 수 있습니다(이 줄을 누르면 열림).")
+        tip += ["해결 방법: " + f for f in fixes]
+        return text, self._CONCEPT_BOX_COLORS[kind][0], "\n".join(t for t in tip if t)
+
+    def _on_concept_main_click(self, _event=None):
+        """4.7.1: 메인 화면 개념 추출 줄을 누르면(또는 Enter/Space) 설명 툴팁을 닫고 설정 > 개념 추출 탭을 연다."""
+        tooltip = self.__dict__.get("_concept_main_tooltip")
+        if tooltip is not None:
+            tooltip._hide()
+        self._open_concept_settings()
+        return "break"
+
+    def _refresh_concept_main_status(self):
+        """메인 화면 개념 추출 줄 갱신(Tk 메인 스레드에서만). 줄이 없거나(시험용 App) 창이 닫혔으면 아무것도 안 함."""
+        label = self.__dict__.get("concept_main_label")
+        if label is None:
+            return
+        try:
+            if not label.winfo_exists():
+                return
+            text, color, tip = self._concept_main_view()
+            label.config(text=text, fg=color)
+        except tk.TclError:
+            return
+        tooltip = self.__dict__.get("_concept_main_tooltip")
+        if tooltip is not None:
+            tooltip.set_text(tip)  # 떠 있는 설명 창도 갱신(QA L-4)
+
     def _concept_startup_check(self):
         """4.7.0: 개념 추출을 켠 경우에만 시작 10초 뒤 백그라운드로 점검한다. 꺼져 있으면 아무것도 하지 않는다
         (타이머·스레드·네트워크·개념 모듈 import 없음)."""
@@ -3292,6 +3462,7 @@ class App:
         allow = vision_models.concept_allow_external(register.CONFIG)
         state = self._concept_state()
         state["checking"] = True
+        self._refresh_concept_main_status()  # 4.7.1: 메인 줄 '점검 중'(after로 불린 Tk 메인 스레드)
 
         def done(result):
             state["checking"] = False
@@ -3305,7 +3476,9 @@ class App:
         self._run_in_worker(self.root, lambda: vision_models.concept_check(settings, allow), done)
 
     def _refresh_concept_box_if_open(self):
-        """4.7.0 QA L5: 열려 있는 설정 화면의 개념 추출 상태 박스를 갱신한다. 창이 없거나 닫혔으면 아무것도 안 함."""
+        """4.7.0 QA L5: 열려 있는 설정 화면의 개념 추출 상태 박스를 갱신한다. 창이 없거나 닫혔으면 아무것도 안 함.
+        4.7.1: 메인 화면 개념 추출 줄도 함께 갱신한다."""
+        self._refresh_concept_main_status()
         widgets = self.__dict__.get("concept_widgets")
         refresh = widgets.get("refresh") if isinstance(widgets, dict) else None
         if refresh is None:
@@ -3338,7 +3511,7 @@ class App:
             return
         concept_extract.SKIPPED.add_many(names, reason)
         self.log(f"[개념 분류] 건너뜀: {reason} (등록한 파일 {len(names)}개 - 등록은 정상 완료, "
-                 "설정 > 이미지 처리 모델 > 개념 추출에서 목록 확인)")
+                 "설정 > 개념 추출 탭에서 목록 확인)")
 
     def _build_concept_section(self, parent, win):
         role = vision_models.ROLE_CONCEPT
@@ -3528,6 +3701,7 @@ class App:
             disable_btn.config(state="normal" if enabled else "disabled")
             enable_btn.config(state="normal" if (not enabled and can_enable()) else "disabled")
             show_skipped()
+            self._refresh_concept_main_status()  # 4.7.1: 점검 결과·켜기/끄기·저장이 메인 줄에도 보이게
 
         def can_enable() -> bool:
             """켜기: 저장된 설정으로 [시험 추출]을 통과했고 화면 입력이 저장값과 같을 때만."""
@@ -3905,9 +4079,9 @@ class App:
             put(line, "bullet")
 
         put("개념 추출 (4.7.0, 기본 사용 안 함)\n", "h2")
-        put("같은 탭 아래쪽 '개념 추출' 구역은 등록이 끝난 문서 조각을 LLM이 읽고 회사 개념 목록 안에서 골라 표시하는 "
-            "기능입니다. 기본은 '사용 안 함'이며, 켜지 않으면 점검·LLM 호출·서버 요청을 전혀 하지 않아 지금과 똑같이 "
-            "동작합니다.\n")
+        put("[설정...] > '개념 추출' 탭('이미지 처리 모델' 탭 바로 오른쪽, 4.7.1부터 별도 탭)은 등록이 끝난 문서 조각을 "
+            "LLM이 읽고 회사 개념 목록 안에서 골라 표시하는 기능입니다. 기본은 '사용 안 함'이며, 켜지 않으면 점검·LLM "
+            "호출·서버 요청을 전혀 하지 않아 지금과 똑같이 동작합니다.\n")
         put("켜면 문서 조각의 본문(글자 내용)이 설정한 LLM 서버로 전송됩니다. 기본 주소는 이 PC(Ollama, "
             "http://localhost:11434)입니다. 외부(인터넷·이름 주소)는 '외부 주소로 문서 내용 전송 허용'을 켠 경우에만 "
             "https로 씁니다. 링크 로컬·클라우드 메타데이터(169.254.x.x 등)·0.0.0.0·멀티캐스트 주소는 쓸 수 없습니다.\n",
@@ -3915,12 +4089,16 @@ class App:
         for line in (
             "① 프로그램·주소·모델 고르기 → ② [저장] → ③ [점검](서버 실행·모델 설치 확인, 문서는 보내지 않음) → "
             "④ [시험 추출](프로그램에 들어 있는 짧은 시험 문장 하나만 보냄) → ⑤ 통과하면 [켜기]\n",
+            "한 번 [저장]한 설정과 [켜기]/[끄기] 상태는 config.json에 저장돼 프로그램을 다시 실행해도 유지됩니다(다시 켤 "
+            "필요 없음). 켜 둔 경우 시작 10초 뒤 자동으로 한 번 점검합니다.\n",
+            "메인 화면 키 상태 줄 아래 '개념 추출:' 줄에서 사용 여부와 연결 상태(색·기호·엔진·모델)를 바로 볼 수 있고, "
+            "마우스를 올리면 뜻·사유·마지막 점검 시각·해결 방법이 설명으로 뜹니다. 그 줄을 누르면 이 탭이 열립니다.\n",
             "상태 박스: 초록 ✓ 정상 / 주황 ! 주의(모델 없음·외부 주소 허용 필요) / 빨강 ✗ 실패(서버 꺼짐·인증 실패·"
             "쓸 수 없는 주소) / 회색 – 사용 안 함·점검 전 / 파랑 … 점검 중. 엔진·범위(이 PC/사내/외부)·모델·마지막 "
             "점검 시각·사유를 함께 보여 주며 API 키와 문서 내용은 표시하지 않습니다.\n",
             "API 키는 config.json에 평문으로 저장됩니다. 점검에 실패하면 개념 분류만 건너뛰고 등록은 그대로 합니다.\n",
             "서버(게이트웨이)의 개념 기능이 아직 배포되지 않아, 지금은 켜도 실제 분류는 하지 않고 등록한 파일을 "
-            "'건너뜀'으로만 기록합니다(같은 구역에 목록 표시, 프로그램을 닫으면 지워짐).\n",
+            "'건너뜀'으로만 기록합니다(개념 추출 탭에 목록 표시, 이 목록은 프로그램을 닫으면 지워짐).\n",
         ):
             put(line, "step")
 
@@ -3948,11 +4126,16 @@ class App:
         btn_box = tk.Frame(text, bg="white")
         ui_theme.make_button(btn_box, "설정 열기 (이미지 처리 모델)", self._open_image_model_settings,
                              kind="primary").pack(side="left")
+        ui_theme.make_button(btn_box, "설정 열기 (개념 추출)", self._open_concept_settings,
+                             kind="ghost").pack(side="left", padx=(6, 0))
         window(btn_box)
         g["finish"]()
 
     def _open_image_model_settings(self):
-        self.open_settings_dialog(initial_tab=3)
+        self.open_settings_dialog(initial_tab=self._SETTINGS_TAB_IMAGE)
+
+    def _open_concept_settings(self):
+        self.open_settings_dialog(initial_tab=self._SETTINGS_TAB_CONCEPT)
 
     # ------------------------------------------------------------------
     # 4.3.0: 설정 창·메인 화면 "연결 확인" (확인 중… / ✓ 연결 정상 / ✗ 연결 실패: 원인 / 미설정)

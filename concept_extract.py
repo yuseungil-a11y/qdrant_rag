@@ -423,14 +423,14 @@ class SkipLog:
 SKIPPED = SkipLog()
 
 REASON_NO_VOCAB = "서버 개념 목록 없음(게이트웨이 개념 기능 배포 전)"
-REASON_RECHECK = "재점검 필요(점검 뒤 설정이 바뀜 - 설정 > 이미지 처리 모델 > 개념 추출에서 [점검])"
+REASON_RECHECK = "재점검 필요(점검 뒤 설정이 바뀜 - 설정 > 개념 추출 탭에서 [점검])"
 
 
 def skip_reason(check: vm.ConceptCheck | None, vocab, signature: tuple | None = None) -> str:
     """등록이 끝난 문서를 지금 분류할 수 없으면 사유, 할 수 있으면 "". 점검 실패면 분류만 건너뛰고 등록은 그대로다.
     signature(지금 저장된 설정의 concept_signature)를 주면 점검 결과가 그 설정에 대한 것인지도 본다."""
     if check is None:
-        return "점검 전(설정 > 이미지 처리 모델 > 개념 추출에서 [점검])"
+        return "점검 전(설정 > 개념 추출 탭에서 [점검])"
     if signature is not None and check.signature != signature:
         return REASON_RECHECK
     if not check.usable:

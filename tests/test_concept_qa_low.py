@@ -279,7 +279,7 @@ class ConceptSettingsGuiTest(unittest.TestCase):
         ce.SKIPPED.clear()
         self.app = gui.App(self.root)
         self.root.update_idletasks()
-        self.app.open_settings_dialog(initial_tab=3)
+        self.app.open_settings_dialog(initial_tab=gui.App._SETTINGS_TAB_CONCEPT)
         self.root.update_idletasks()
         self.app._run_in_worker = _sync_worker  # 설정 화면을 연 뒤에만 동기 실행으로(다른 탭의 작업은 건드리지 않음)
         self.w = self.app.concept_widgets
@@ -338,6 +338,9 @@ class ConceptSettingsGuiTest(unittest.TestCase):
         w["enable_btn"].invoke()
         self.assertIs(register.CONFIG.get("concept_enabled"), True)
         self.assertIn("현재: 사용 중", [t for t in _texts(w["frame"]) if t.startswith("현재:")])
+        # 4.7.1: 메인 화면 개념 추출 줄도 같은 점검 결과로 갱신
+        self.assertIn("✓", self.app.concept_main_label.cget("text"))
+        self.assertEqual(str(self.app.concept_main_label.cget("fg")), gui.ui_theme.SUCCESS)
         self.assertEqual(str(w["disable_btn"].cget("state")), "normal")
         # 저장하면 등록 후 판단용 점검 결과 초기화(M1)
         with mock.patch.object(gui.messagebox, "askyesno"):
@@ -345,6 +348,7 @@ class ConceptSettingsGuiTest(unittest.TestCase):
         self.assertIsNone(self.app._concept_state()["check"])
         w["disable_btn"].invoke()
         self.assertIs(register.CONFIG.get("concept_enabled"), False)
+        self.assertEqual(self.app.concept_main_label.cget("text"), "개념 추출: – 사용 안 함")
         self.assertEqual(self.session.call_count, 0)
 
     def test_external_allow_confirm_on_save(self):
@@ -404,8 +408,12 @@ class ConceptSettingsGuiTest(unittest.TestCase):
         guide = [w for w in wins if "프로그램 사용 방법" in w.title()]
         self.assertEqual(len(guide), 1)
         body = "\n".join(_texts(guide[0]))
-        self.assertIn("'개념 추출'(기본 꺼짐)", body)
+        self.assertIn("'개념 추출'(기본 꺼짐, 별도 탭)", body)
         self.assertIn("[시험 추출] 통과 뒤 [켜기]", body)
+        # 4.7.1: 탭 순서·재실행 유지·메인 화면 상태 줄 안내
+        self.assertIn("이미지 처리 모델 · 개념 추출", body)
+        self.assertIn("다시 실행해도 유지", body)
+        self.assertIn("개념 추출 상태 줄", body)
 
 
 if __name__ == "__main__":

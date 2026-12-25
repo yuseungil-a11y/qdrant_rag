@@ -367,7 +367,7 @@ class InstallCheckTest(GuiCase):
                   mock.patch.object(register, "tesseract_status", return_value=(True, "설치됨"))):
             p.start()
             self.patches.append(p)
-        self.app.open_settings_dialog(initial_tab=3)
+        self.app.open_settings_dialog(initial_tab=gui.App._SETTINGS_TAB_IMAGE)
         self.pump()
         return self.app.image_model_widgets["caption"], self.app.image_model_widgets["ocr"]
 
@@ -389,7 +389,7 @@ class InstallCheckTest(GuiCase):
                   mock.patch.object(register, "tesseract_status", return_value=(True, "설치됨"))):
             p.start()
             self.patches.append(p)
-        self.app.open_settings_dialog(initial_tab=3)
+        self.app.open_settings_dialog(initial_tab=gui.App._SETTINGS_TAB_IMAGE)
         self.pump()
         return self.app.image_model_widgets["caption"], self.app.image_model_widgets["ocr"]
 
