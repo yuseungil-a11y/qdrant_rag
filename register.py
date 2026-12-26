@@ -2246,6 +2246,37 @@ def read_doc(path: Path) -> str:
     return ""
 
 
+def _is_xml_file(path: Path) -> bool:
+    with open(path, "rb") as f:
+        head = f.read(64)
+    return head.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<?xml")
+
+
+def read_hwpml(path: Path) -> str:
+    """HWPML(한글의 XML 저장 형식, .hwp 이름으로도 배포됨) 본문 글자를 문서 순서대로 꺼낸다."""
+    root = ET.fromstring(path.read_bytes())
+    body = root.find("BODY")
+    if root.tag != "HWPML" or body is None:
+        raise ValueError("HWP도 HWPML도 아닌 XML 파일입니다")
+    special = {"TAB": "\t", "LINEBREAK": "\n", "HYPEN": "-", "NBSPACE": " ", "FWSPACE": " "}
+    out: list[str] = []
+
+    def walk(element):
+        if element.tag == "CHAR":
+            out.append(element.text or "")
+            for child in element:
+                out.append(special.get(child.tag, ""))
+                out.append(child.tail or "")
+            return
+        if element.tag == "P":
+            out.append("\n")
+        for child in element:  # 표·글상자 안의 문단도 문서 순서대로
+            walk(child)
+
+    walk(body)
+    return "".join(out).strip()
+
+
 def read_hwp(path: Path) -> str:
     """pyhwp를 라이브러리로 직접 호출 (exe로 빌드 시 sys.executable이 파이썬이 아니게 되므로
     'python -m hwp5.hwp5txt' 서브프로세스 대신 이 방식을 사용)."""
@@ -2253,6 +2284,9 @@ def read_hwp(path: Path) -> str:
 
     from hwp5.hwp5txt import TextTransform
     from hwp5.xmlmodel import Hwp5File
+
+    if _is_xml_file(path):
+        return read_hwpml(path)
 
     transform = TextTransform().transform_hwp5_to_text
     tmp_path = Path(tempfile.mktemp(suffix=".txt"))
