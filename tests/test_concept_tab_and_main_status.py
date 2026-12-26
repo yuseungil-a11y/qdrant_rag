@@ -21,9 +21,10 @@ from test_gui_update_indicator import gui, register  # noqa: E402
 from test_concept_extract import DOC_TEXT, FAKE_KEY  # noqa: E402
 from test_gui_connect_and_usage import _NoThread, _texts, _walk  # noqa: E402
 import concept_extract as ce  # noqa: E402
+import concept_guard  # noqa: E402
 import vision_models as vm  # noqa: E402
 
-TAB_NAMES = ["Qdrant 저장소", "위키(문서등록)", "MCP 연동", "이미지 처리 모델", "개념 추출"]
+TAB_NAMES = ["Qdrant 저장소", "위키(문서등록)", "MCP 연동", "이미지 처리 모델", "온톨로지 사용"]
 
 
 class _GuiBase(unittest.TestCase):
@@ -33,6 +34,7 @@ class _GuiBase(unittest.TestCase):
         except tk.TclError as e:
             self.skipTest(f"Tk 사용 불가: {e}")
         self.root.withdraw()
+        concept_guard.install(self)  # 실제 게이트웨이 호출 금지·연동 관리자 격리(S-M3)
         self.session = mock.Mock(side_effect=AssertionError("네트워크 호출 금지"))
         self.patches = [
             mock.patch.object(gui.threading, "Thread", _NoThread),
@@ -84,17 +86,17 @@ class ConceptTabSplitTest(_GuiBase):
         self.assertEqual([nb.tab(t, "text") for t in nb.tabs()], TAB_NAMES)
         self.assertEqual(gui.App._SETTINGS_TAB_IMAGE, 3)
         self.assertEqual(gui.App._SETTINGS_TAB_CONCEPT, 4)
-        self.assertEqual(nb.tab(nb.select(), "text"), "개념 추출")
-        # 개념 추출 구역은 '개념 추출' 탭 안에 있고 '이미지 처리 모델' 탭 안에는 없다
+        self.assertEqual(nb.tab(nb.select(), "text"), "온톨로지 사용")
+        # 온톨로지 사용 구역은 '온톨로지 사용' 탭 안에 있고 '이미지 처리 모델' 탭 안에는 없다
         tabs = {nb.tab(t, "text"): nb.nametowidget(t) for t in nb.tabs()}
         concept_frame = self.app.concept_widgets["frame"]
-        self.assertIn(concept_frame, list(_walk(tabs["개념 추출"])))
+        self.assertIn(concept_frame, list(_walk(tabs["온톨로지 사용"])))
         self.assertNotIn(concept_frame, list(_walk(tabs["이미지 처리 모델"])))
         image_texts = "\n".join(_texts(tabs["이미지 처리 모델"]))
-        for word in ("개념 추출 (", "시험 추출", "외부 주소로 문서 내용 전송 허용", "켜기"):
+        for word in ("온톨로지 사용 (", "시험 추출", "외부 주소로 문서 내용 전송 허용", "켜기"):
             self.assertNotIn(word, image_texts, word)
-        concept_texts = "\n".join(_texts(tabs["개념 추출"]))
-        for word in ("개념 추출 (", "시험 추출", "점검", "저장", "켜기", "끄기", "외부 주소로 문서 내용 전송 허용",
+        concept_texts = "\n".join(_texts(tabs["온톨로지 사용"]))
+        for word in ("온톨로지 사용 (", "시험 추출", "점검", "저장", "켜기", "끄기", "외부 주소로 문서 내용 전송 허용",
                      "신뢰도 기준", "다시 실행해도"):
             self.assertIn(word, concept_texts, word)
         # 이미지 처리 모델 탭 상수로 열면 이미지 탭
@@ -149,21 +151,21 @@ class ConceptTabSplitTest(_GuiBase):
         self.root.update_idletasks()
         wins = [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)]
         body = "\n".join(_texts(wins[0]))
-        self.assertIn("[설정...] > '개념 추출' 탭", body)
+        self.assertIn("[설정...] > '온톨로지 사용' 탭", body)
         self.assertIn("다시 실행해도 유지", body)
-        self.assertIn("설정 열기 (개념 추출)", body)
-        self.assertNotIn("같은 탭 아래쪽 '개념 추출' 구역", body)
+        self.assertIn("설정 열기 (온톨로지 사용)", body)
+        self.assertNotIn("같은 탭 아래쪽 '온톨로지 사용' 구역", body)
         with mock.patch.object(self.app, "open_settings_dialog") as opener:
             self.app._open_concept_settings()
         opener.assert_called_once_with(initial_tab=gui.App._SETTINGS_TAB_CONCEPT)
 
     def test_skip_reason_points_to_tab(self):
-        self.assertIn("설정 > 개념 추출 탭", ce.REASON_RECHECK)
-        self.assertIn("설정 > 개념 추출 탭", ce.skip_reason(None, None))
+        self.assertIn("설정 > 온톨로지 사용 탭", ce.REASON_RECHECK)
+        self.assertIn("설정 > 온톨로지 사용 탭", ce.skip_reason(None, None))
 
 
 # ---------------------------------------------------------------
-# 메인 화면 개념 추출 줄
+# 메인 화면 온톨로지 사용 줄
 # ---------------------------------------------------------------
 class ConceptMainStatusTest(_GuiBase):
     def line(self):
@@ -198,10 +200,10 @@ class ConceptMainStatusTest(_GuiBase):
                 for _ in range(3):
                     self.app._refresh_concept_main_status()
                 self.root.update()
-                self.assertEqual(self.line(), "개념 추출: – 사용 안 함")
+                self.assertEqual(self.line(), "온톨로지 사용: – 사용 안 함")
                 self.assertEqual(self.color(), gui.ui_theme.SUBTEXT)
                 self.assertIn("기본 꺼짐", self.tip())
-                self.assertIn("설정 > 개념 추출 탭", self.tip())
+                self.assertIn("설정 > 온톨로지 사용 탭", self.tip())
                 for m in (status, check, complete):
                     self.assertEqual(m.call_count, 0, m)
                 # 꺼져 있으면 개념 설정값도 읽지 않는다
@@ -229,7 +231,7 @@ class ConceptMainStatusTest(_GuiBase):
             app._refresh_concept_main_status()
             self.assertEqual(self.color(), color, check.headline)
             line = self.line()
-            self.assertTrue(line.startswith(f"개념 추출: {icon} {check.headline}"), line)
+            self.assertTrue(line.startswith(f"온톨로지 사용: {icon} {check.headline}"), line)
             self.assertIn("Ollama", line)
             self.assertIn("qwen2.5:3b", line)
             self.assertIn("이 PC", line)
@@ -319,7 +321,7 @@ class ConceptMainStatusTest(_GuiBase):
         with mock.patch.object(vm, "concept_check", return_value=result):
             app._run_concept_check_background()
         self.root.update()  # after(0)로 예약된 갱신
-        self.assertTrue(self.line().startswith("개념 추출: ✗ LLM 서버에 연결되지 않음"), self.line())
+        self.assertTrue(self.line().startswith("온톨로지 사용: ✗ LLM 서버에 연결되지 않음"), self.line())
         self.assertEqual(self.color(), gui.ui_theme.DANGER)
 
     def test_no_secret_or_path_or_document(self):
@@ -350,11 +352,11 @@ class ConceptMainStatusTest(_GuiBase):
             self.assertEqual(app._on_concept_main_click(), "break")
         opener.assert_called_once_with(initial_tab=gui.App._SETTINGS_TAB_CONCEPT)
         self.assertIsNone(app._concept_main_tooltip.tip_window)  # 누르면 설명 툴팁은 닫힘
-        # 실제로 열면 개념 추출 탭이 선택된다
+        # 실제로 열면 온톨로지 사용 탭이 선택된다
         app._on_concept_main_click()
         self.root.update_idletasks()
         nb = self.notebook()
-        self.assertEqual(nb.tab(nb.select(), "text"), "개념 추출")
+        self.assertEqual(nb.tab(nb.select(), "text"), "온톨로지 사용")
         self.assertEqual(self.session.call_count, 0)
 
     def test_line_wraps_in_narrow_window(self):

@@ -110,7 +110,7 @@ class GuiHelpTest(unittest.TestCase):
 
     def test_title_and_menu(self):
         self.assertEqual(self.root.title(), f"유티정보 AI Vector 등록 프로그램 v{gui.APP_VERSION}")
-        self.assertEqual(gui.APP_VERSION, "4.7.2")
+        self.assertEqual(gui.APP_VERSION, "4.8.0")
         labels = self._menu_labels()
         for label in ("프로그램 사용 방법", "프로그램 소개", "프로그램 이력",
                       "VS Code의 Claude에 RAG 저장소 연결하기", "Claude 데스크톱에 RAG 저장소 연결하기",

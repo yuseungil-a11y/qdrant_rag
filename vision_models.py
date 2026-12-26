@@ -44,7 +44,8 @@ import requests
 ROLE_OCR = "ocr"
 ROLE_CAPTION = "caption"
 ROLE_CONCEPT = "concept"  # 4.7.0
-ROLE_LABELS = {ROLE_OCR: "글자 읽기", ROLE_CAPTION: "그림 설명", ROLE_CONCEPT: "개념 추출"}
+# 4.8.0: 개념 역할의 화면 이름 '개념 추출' -> '온톨로지 사용'(코드 식별자·설정 키는 그대로)
+ROLE_LABELS = {ROLE_OCR: "글자 읽기", ROLE_CAPTION: "그림 설명", ROLE_CONCEPT: "온톨로지 사용"}
 
 KIND_TESSERACT = "tesseract"
 KIND_OLLAMA = "ollama"
@@ -764,7 +765,7 @@ def concept_blocked_reason(url: str) -> str:
     if ip is not None:
         if _concept_blocked_ip(ip):
             return ("이 주소(링크 로컬·클라우드 메타데이터·0.0.0.0·멀티캐스트·브로드캐스트, 이를 담은 IPv6 주소)는 "
-                    "개념 추출에 쓸 수 없습니다.")
+                    "온톨로지 사용(개념 분류)에 쓸 수 없습니다.")
         return ""
     # 정수(2852039166)·8진(0251.0376...)·16진(0xa9.0xfe...) 같은 비표준 IP 표기는 운영체제가 IP로 해석할 수 있어 거부
     if re.fullmatch(r"[0-9.]+", host) or re.fullmatch(r"(0x[0-9a-f]*|[0-9]+)(\.(0x[0-9a-f]*|[0-9]+))*\.?", host):
@@ -810,7 +811,7 @@ def concept_save_warning(url: str) -> str:
     lines = [
         f"전송 대상: {url_host(url)} ({'사내(사설 IP) 주소' if scope == SCOPE_PRIVATE else '외부(인터넷일 수 있는) 주소'})",
         "",
-        "이 주소는 내 PC가 아닙니다. 개념 추출을 켜면 등록한 문서 조각의 본문(글자 내용)이 이 LLM 서버로 전송됩니다.",
+        "이 주소는 내 PC가 아닙니다. 온톨로지 사용을 켜면 등록한 문서 조각의 본문(글자 내용)이 이 LLM 서버로 전송됩니다.",
         "LLM 서버가 받은 본문을 기록(로그)으로 남길 수 있으니 서버 운영 정책을 확인하세요.",
     ]
     if urlsplit(url.strip()).scheme == "http":
@@ -822,7 +823,7 @@ def concept_save_warning(url: str) -> str:
 
 
 CONCEPT_TRANSFER_NOTICE = (
-    "개념 추출을 켜면 등록한 문서 조각의 본문(글자 내용)이 아래 LLM 서버로 전송됩니다. 기본값인 이 PC(localhost) "
+    "온톨로지 사용을 켜면 등록한 문서 조각의 본문(글자 내용)이 아래 LLM 서버로 전송됩니다. 기본값인 이 PC(localhost) "
     "주소는 PC 밖으로 나가지 않지만, 사내·외부 주소를 쓰면 문서 본문이 그 서버로 갑니다. 외부 주소는 기본으로 막혀 "
     "있고 '외부 주소로 문서 내용 전송 허용'을 켠 경우에만 https로 씁니다. 문서 본문·API 키는 화면과 로그에 남기지 않습니다."
 )
@@ -836,7 +837,7 @@ def concept_complete(settings: RoleSettings, prompt: str, *, max_tokens: int = 4
     온도 0, 스트리밍 없음, 응답 64KB 상한, 오류 문구에 서버 오류 본문을 넣지 않는다."""
     p = PROVIDERS.get(settings.provider)
     if p is None or p.kind not in (KIND_OLLAMA, KIND_OPENAI):
-        raise ModelServerError(ERR_BAD_RESPONSE, "개념 추출에 쓸 수 없는 프로그램입니다")
+        raise ModelServerError(ERR_BAD_RESPONSE, "온톨로지 사용(개념 분류)에 쓸 수 없는 프로그램입니다")
     base = normalize_base_url(settings.provider, settings.url)
     policy, reason = concept_url_policy(base, allow_external)
     if policy != POLICY_OK:
@@ -886,10 +887,19 @@ class ConceptCheck:
         return self.kind == STATUS_OK
 
 
+def _key_fingerprint(api_key: str) -> str:
+    """4.8.0(QA 보통 a): 키 값 자체 대신 짧은 지문(SHA-256 앞 12자리, 메모리에만). 키가 없으면 ""."""
+    if not api_key:
+        return ""
+    import hashlib
+    return hashlib.sha256(("concept-key:" + str(api_key)).encode("utf-8")).hexdigest()[:12]
+
+
 def concept_signature(settings: RoleSettings, allow_external: bool) -> tuple:
-    """점검 결과가 어떤 설정에 대한 것인지(키는 넣지 않고 입력 여부만)."""
+    """점검 결과가 어떤 설정에 대한 것인지. 키는 값 대신 지문만 넣는다(4.8.0: 예전에는 입력 여부만 봐서, 저장하지
+    않은 다른 키로 [점검]을 통과해도 저장된 설정의 결과로 인정되던 허점이 있었음)."""
     return (settings.provider, normalize_base_url(settings.provider, settings.url), settings.model,
-            bool(settings.api_key), allow_external is True)
+            _key_fingerprint(settings.api_key), allow_external is True)
 
 
 def concept_check(settings: RoleSettings, allow_external: bool, *, status_fn=None, now_fn=time.time) -> ConceptCheck:

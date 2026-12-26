@@ -29,6 +29,7 @@ from test_concept_extract import (DOC_TEXT, FAKE_KEY, VOCAB, FakeSession, answer
                                   concept_settings, fake_status)
 from test_gui_connect_and_usage import _NoThread, _texts  # noqa: E402
 import concept_extract as ce  # noqa: E402
+import concept_guard  # noqa: E402
 import source_trash  # noqa: E402
 import vision_models as vm  # noqa: E402
 
@@ -186,6 +187,9 @@ class ExtractorUnexpectedErrorTests(unittest.TestCase):
 # M1: 점검 설정과 저장 설정 비교, L5: 시작 점검 뒤 상태 박스 갱신(창 없이)
 # ---------------------------------------------------------------
 class RecheckAndRefreshTests(unittest.TestCase):
+    def setUp(self):
+        concept_guard.install(self)  # 실제 게이트웨이 호출 금지·연동 관리자 격리(S-M3)
+
     def make_app(self):
         app = gui.App.__new__(gui.App)
         app.root = mock.Mock()
@@ -211,23 +215,42 @@ class RecheckAndRefreshTests(unittest.TestCase):
             current = vm.concept_signature(register.image_model_settings(vm.ROLE_CONCEPT), False)
         old = vm.concept_signature(concept_settings(model="old-model"), False)
         ce.SKIPPED.clear()
+        import concept_sync
+        chunks = {("qdrant_store_proposal", register.normalize_source(path)): {0: DOC_TEXT}}
         try:
-            for sig, word in ((old, "재점검 필요"), (current, ce.REASON_NO_VOCAB)):
-                app._concept_state()["check"] = vm.ConceptCheck(vm.STATUS_OK, "확인됨", signature=sig)
-                with mock.patch.object(register, "CONFIG", cfg), \
-                        mock.patch.object(source_trash, "summarize_run",
-                                          return_value=({source_trash._key(path): source_trash.FILE_OK}, 1)):
-                    app._concept_after_registration({"files": [path], "completed": True}, False)
-                self.assertIn(word, ce.SKIPPED.items()[-1].reason)
+            # 4.8.0: 점검 뒤 설정이 바뀌었으면 '재점검 필요'로 건너뜀(분류 작업을 넘기지 않음)
+            app._concept_state()["check"] = vm.ConceptCheck(vm.STATUS_OK, "확인됨", signature=old)
+            with mock.patch.object(register, "CONFIG", cfg), \
+                    mock.patch.object(concept_sync.ConceptSync, "submit") as submit, \
+                    mock.patch.object(source_trash, "summarize_run",
+                                      return_value=({source_trash._key(path): source_trash.FILE_OK}, 1)):
+                app._concept_after_registration({"files": [path], "completed": True}, False, chunks)
+            self.assertIn("재점검 필요", ce.SKIPPED.items()[-1].reason)
+            submit.assert_not_called()
+            # 지금 설정의 점검 결과면 건너뛰지 않고 백그라운드 분류로 넘긴다(서버 개념 목록은 저장소별로 그쪽에서 확인)
+            ce.SKIPPED.clear()
+            app._concept_state()["check"] = vm.ConceptCheck(vm.STATUS_OK, "확인됨", signature=current)
+            with mock.patch.object(register, "CONFIG", cfg), \
+                    mock.patch.object(concept_sync.ConceptSync, "submit") as submit, \
+                    mock.patch.object(source_trash, "summarize_run",
+                                      return_value=({source_trash._key(path): source_trash.FILE_OK}, 1)):
+                app._concept_after_registration({"files": [path], "completed": True}, False, chunks)
+            self.assertEqual(ce.SKIPPED.items(), [])
+            jobs = submit.call_args[0][0]
+            self.assertEqual([(j.store, j.source, j.name, j.chunks) for j in jobs],
+                             [("proposal", register.normalize_source(path), "a.txt", {0: DOC_TEXT})])
         finally:
             ce.SKIPPED.clear()
 
     def test_startup_check_schedules_box_refresh(self):
         app = self.make_app()
         result = vm.ConceptCheck(vm.STATUS_OK, "확인됨")
+        # 4.8.0(S-M3): 서버 연동 시작은 가짜로 - 실제 연동 관리자·저장소 주소로 어휘 조회를 시작하지 않게
         with mock.patch.object(register, "CONFIG", {"concept_enabled": True}), \
-                mock.patch.object(vm, "concept_check", return_value=result):
+                mock.patch.object(vm, "concept_check", return_value=result), \
+                mock.patch.object(gui.App, "_concept_start_sync") as start_sync:
             app._run_concept_check_background()
+        start_sync.assert_called_once_with()
         self.assertIs(app._concept_state()["check"], result)
         self.assertFalse(app._concept_state()["checking"])
         app.root.after.assert_called_once_with(0, app._refresh_concept_box_if_open)
@@ -250,7 +273,7 @@ class RecheckAndRefreshTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------
-# L10(+L5·L6·M1·L9): 설정 화면 개념 추출 구역을 숨긴 Tk 창으로
+# L10(+L5·L6·M1·L9): 설정 화면 온톨로지 사용 구역을 숨긴 Tk 창으로
 # ---------------------------------------------------------------
 class ConceptSettingsGuiTest(unittest.TestCase):
     def setUp(self):
@@ -259,6 +282,7 @@ class ConceptSettingsGuiTest(unittest.TestCase):
         except tk.TclError as e:
             self.skipTest(f"Tk 사용 불가: {e}")
         self.root.withdraw()
+        concept_guard.install(self)  # 실제 게이트웨이 호출 금지·연동 관리자 격리(S-M3)
         self.session = mock.Mock(side_effect=AssertionError("네트워크 호출 금지"))
         self.patches = [
             mock.patch.object(gui.threading, "Thread", _NoThread),
@@ -338,7 +362,7 @@ class ConceptSettingsGuiTest(unittest.TestCase):
         w["enable_btn"].invoke()
         self.assertIs(register.CONFIG.get("concept_enabled"), True)
         self.assertIn("현재: 사용 중", [t for t in _texts(w["frame"]) if t.startswith("현재:")])
-        # 4.7.1: 메인 화면 개념 추출 줄도 같은 점검 결과로 갱신
+        # 4.7.1: 메인 화면 온톨로지 사용 줄도 같은 점검 결과로 갱신
         self.assertIn("✓", self.app.concept_main_label.cget("text"))
         self.assertEqual(str(self.app.concept_main_label.cget("fg")), gui.ui_theme.SUCCESS)
         self.assertEqual(str(w["disable_btn"].cget("state")), "normal")
@@ -348,7 +372,27 @@ class ConceptSettingsGuiTest(unittest.TestCase):
         self.assertIsNone(self.app._concept_state()["check"])
         w["disable_btn"].invoke()
         self.assertIs(register.CONFIG.get("concept_enabled"), False)
-        self.assertEqual(self.app.concept_main_label.cget("text"), "개념 추출: – 사용 안 함")
+        self.assertEqual(self.app.concept_main_label.cget("text"), "온톨로지 사용: – 사용 안 함")
+        self.assertEqual(self.session.call_count, 0)
+
+    def test_save_and_disable_stop_background_classification(self):
+        """4.8.0 보안 S-M1: [저장]·[끄기]는 진행 중인 백그라운드 분류를 멈춘다(저장은 남은 파일을 '재점검 필요'로)."""
+        import concept_sync
+        mgr = concept_sync.peek_manager()  # concept_guard가 넣은 격리 관리자
+        with mock.patch.object(mgr, "stop_current") as stop:
+            self.w["model_var"].set("qwen2.5:3b")
+            with mock.patch.object(gui.messagebox, "askyesno"):
+                self.w["save_btn"].invoke()
+            stop.assert_called_once_with(ce.REASON_RECHECK)
+            stop.reset_mock()
+            self.w["disable_btn"].config(state="normal")
+            self.w["disable_btn"].invoke()
+            stop.assert_called_once_with("")
+        # 연동 모듈이 불려 있지 않으면(한 번도 켜지 않음) import·관리자 생성 없이 끝
+        with mock.patch.dict(sys.modules):
+            sys.modules.pop("concept_sync", None)
+            gui.App._concept_stop_current(recheck=True)
+            self.assertNotIn("concept_sync", sys.modules)
         self.assertEqual(self.session.call_count, 0)
 
     def test_external_allow_confirm_on_save(self):
@@ -408,12 +452,12 @@ class ConceptSettingsGuiTest(unittest.TestCase):
         guide = [w for w in wins if "프로그램 사용 방법" in w.title()]
         self.assertEqual(len(guide), 1)
         body = "\n".join(_texts(guide[0]))
-        self.assertIn("'개념 추출'(기본 꺼짐, 별도 탭)", body)
+        self.assertIn("'온톨로지 사용'(기본 꺼짐, 별도 탭)", body)
         self.assertIn("[시험 추출] 통과 뒤 [켜기]", body)
         # 4.7.1: 탭 순서·재실행 유지·메인 화면 상태 줄 안내
-        self.assertIn("이미지 처리 모델 · 개념 추출", body)
+        self.assertIn("이미지 처리 모델 · 온톨로지 사용", body)
         self.assertIn("다시 실행해도 유지", body)
-        self.assertIn("개념 추출 상태 줄", body)
+        self.assertIn("온톨로지 사용 상태 줄", body)
 
 
 if __name__ == "__main__":

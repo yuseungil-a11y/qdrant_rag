@@ -5,6 +5,9 @@ dist/
 config.json
 config.json.bak-*
 config.json.tmp
+# 4.8.0 온톨로지 사용 재전송 대기열(문서 경로·개념 이름이 들어감) - 소스 실행 시 저장소 루트에 생김
+concept_queue.json
+concept_queue.json.tmp
 key.txt
 incoming/
 extracted_images/

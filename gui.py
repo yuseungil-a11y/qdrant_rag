@@ -91,7 +91,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.7.2"
+APP_VERSION = "4.8.0"
 
 # 4.5.0: 상단 저장소 키 상태(저장소 체크·등록 시작 때 검사)
 KEY_OK, KEY_NOT_SET, KEY_FAILED, KEY_CHECKING = "ok", "not_set", "failed", "checking"
@@ -103,6 +103,10 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.8.0", "'개념 추출'의 화면 이름을 '온톨로지 사용'으로 변경, 게이트웨이(서버 4.28.0) 개념 기능과 연동: 켠 경우에만 등록이 "
+              "끝난 문서를 저장소별 서버 개념 목록(30분 보관)으로 분류해 서버에 표시(실패하면 재전송 대기열·사유 표시, 서버가 "
+              "구버전이거나 꺼져 있으면 분류만 건너뜀 - 등록은 그대로). 개인 저장소 문서는 외부 LLM 주소로 보내지 않고 새 개념 "
+              "후보도 보내지 않음. 점검 뒤 다른 API 키로 바꾼 경우에도 '재점검 필요'로 처리. 기본은 계속 '사용 안 함'"),
     ("4.7.2", "이미지 등록 진행 로그의 '캡션 O/번역 O'를 '캡션 성공/번역 성공'으로 바꾸고, 만들어진 그림 설명 전체(영문 원문 + 한글 번역)를 잘림 없이 여러 줄로 진행 상태 목록에 표시"),
     ("4.7.1", "개념 추출에서 생각(추론)하는 모델(qwen3.5 등)을 고르면 [시험 추출]이 형식 오류로 실패하던 문제 수정, "
               "개념 추출 구역을 설정의 별도 탭('개념 추출', 이미지 처리 모델 탭 바로 뒤)으로 분리, 메인 화면 키 상태 줄 "
@@ -679,12 +683,12 @@ class App:
         }
 
         # 4.7.1(사용자 요청: "메인화면에 온톨로지 사용 유무와 연결상태 체크해") - 키 상태 줄 바로 아래 한 줄. 누르면
-        # 설정 > '개념 추출' 탭이 열리는 링크(4.6.0 안내 줄 링크와 같은 방식, 포커스 테두리 포함). 표시는 설정값과
+        # 설정 > '온톨로지 사용' 탭이 열리는 링크(4.6.0 안내 줄 링크와 같은 방식, 포커스 테두리 포함). 표시는 설정값과
         # 이미 받은 점검 결과만 읽는 순수 표시라 꺼져 있으면 점검·LLM 호출·서버 요청이 없다(_refresh_concept_main_status).
         concept_bar = tk.Frame(root, bg=PAGE)
         concept_bar.pack(side="top", fill="x", padx=px(14), pady=(px(2), 0))
         self.concept_main_label = tk.Label(
-            concept_bar, text="개념 추출: – 사용 안 함", fg=ui_theme.SUBTEXT, bg=PAGE, cursor="hand2", takefocus=1,
+            concept_bar, text="온톨로지 사용: – 사용 안 함", fg=ui_theme.SUBTEXT, bg=PAGE, cursor="hand2", takefocus=1,
             font=(KOREAN_FONT, 8, "underline"), anchor="w", justify="left", highlightthickness=1,
             highlightcolor=ui_theme.ACCENT, highlightbackground=PAGE)
         self.concept_main_label.pack(side="left", anchor="w")
@@ -1159,7 +1163,7 @@ class App:
         self.root.after(100, self.poll_queue)
         threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
         self.root.after(300, self._check_wiki_main_status)  # 4.3.0: 위키 연결 상태(시작할 때 한 번)
-        self._concept_startup_check()  # 4.7.0: 개념 추출을 켠 경우에만 10초 뒤 점검(꺼져 있으면 아무것도 안 함)
+        self._concept_startup_check()  # 4.7.0: 온톨로지 사용을 켠 경우에만 10초 뒤 점검(꺼져 있으면 아무것도 안 함)
         update_failure = self_update.cleanup_stale_update_files()
         # 4.0.0: 설치 프로그램 방식 업데이트의 결과 판정(마커)과 _update 정리, 설치 상태 안내.
         # 시작 시 안내창들은 한 콜백에서 순서대로 띄운다(겹쳐 뜨지 않게).
@@ -2213,7 +2217,7 @@ class App:
     # (3) RAG 저장소를 데스크톱 앱에 붙이는 방법으로 이 프로그램에 있는 것은 VS Code 안내 방법 B와 같은 claude.ai
     # 커넥터 등록뿐이며, 이것도 확인하지 못한 방법이라 "(확인 필요)"로 표시한다. 설정 파일에 원격 주소를 직접 넣는
     # 방식은 이 프로그램이 지원하지 않고 근거도 없어 안내하지 않는다.
-    # open_settings_dialog의 탭 순서: Qdrant 저장소, 위키(문서등록), MCP 연동, 이미지 처리 모델, 개념 추출(4.7.1에서 분리)
+    # open_settings_dialog의 탭 순서: Qdrant 저장소, 위키(문서등록), MCP 연동, 이미지 처리 모델, 온톨로지 사용(4.7.1에서 분리)
     _SETTINGS_TAB_MCP = 2
     _SETTINGS_TAB_IMAGE = 3
     _SETTINGS_TAB_CONCEPT = 4
@@ -2469,17 +2473,17 @@ class App:
              "있습니다."),
             ("설정...", "저장소 주소(개인·공용·전략기획실), 위키 계정(위키(문서등록) 탭 한 곳에서만 입력 - 저장하면 Claude 데스크톱의 "
              "MediaWiki 연결에도 함께 반영되고, Claude 앱을 재시작해야 적용), Claude 데스크톱 MCP 연동, 이미지 처리 모델(글자 읽기·"
-             "그림 설명 프로그램), 개념 추출을 탭별로 바꿉니다(탭 순서: Qdrant 저장소 · 위키(문서등록) · MCP 연동 · 이미지 "
-             "처리 모델 · 개념 추출). 이미지 처리 모델은 [도움말] > '이미지 처리 모델 연결 방법'을 보세요. "
-             "'개념 추출'(기본 꺼짐, 별도 탭)은 등록한 문서 조각을 LLM으로 회사 개념 목록에 분류하는 기능으로, "
+             "그림 설명 프로그램), 온톨로지 사용을 탭별로 바꿉니다(탭 순서: Qdrant 저장소 · 위키(문서등록) · MCP 연동 · 이미지 "
+             "처리 모델 · 온톨로지 사용). 이미지 처리 모델은 [도움말] > '이미지 처리 모델 연결 방법'을 보세요. "
+             "'온톨로지 사용'(기본 꺼짐, 별도 탭)은 등록한 문서 조각을 LLM으로 회사 개념 목록에 분류하는 기능으로, "
              "[저장] → [시험 추출] 통과 뒤 [켜기]를 눌러야 동작합니다. 한 번 설정하고 켜면 config.json에 저장돼 프로그램을 "
-             "다시 실행해도 유지됩니다(자세한 방법은 같은 도움말의 '개념 추출' 절). "
+             "다시 실행해도 유지됩니다(자세한 방법은 같은 도움말의 '온톨로지 사용' 절). "
              "입력을 마치거나 [저장]·[연결 확인]을 누르면 칸 아래에 '✓ 연결 정상' / '✗ 연결 실패: 원인'이 나옵니다(실패해도 "
              "저장은 됨, 비밀번호는 칸을 벗어날 때만 확인)."),
-            ("개념 추출 상태 줄 (4.7.1)", "위쪽 키 상태 줄 바로 아래에 '개념 추출: – 사용 안 함'(회색, 기본)이 보입니다. "
+            ("온톨로지 사용 상태 줄 (4.7.1)", "위쪽 키 상태 줄 바로 아래에 '온톨로지 사용: – 사용 안 함'(회색, 기본)이 보입니다. "
              "켜 두면 연결 상태(초록 ✓ 정상 / 주황 ! 주의 / 빨강 ✗ 실패 / 파랑 … 점검 중 / 회색 – 점검 전)와 "
              "엔진·범위·모델을 색과 기호로 바로 보여 줍니다. 마우스를 올리면 그 상태의 뜻·사유·마지막 점검 시각·해결 "
-             "방법이 설명으로 뜨고, 누르면(또는 Tab으로 옮겨 Enter) 설정 > '개념 추출' 탭이 열립니다. 꺼져 있으면 점검·LLM "
+             "방법이 설명으로 뜨고, 누르면(또는 Tab으로 옮겨 Enter) 설정 > '온톨로지 사용' 탭이 열립니다. 꺼져 있으면 점검·LLM "
              "호출을 하지 않고 저장된 설정만 읽어 표시합니다."),
             ("업데이트", "새 버전이 있으면 위쪽 둘째 줄 오른쪽에 '▲ 새 버전 있음'이 깜박입니다. 누르면 설치됩니다. "
              "안 보이면 [도움말] > '업데이트 확인/설치'."),
@@ -2830,7 +2834,7 @@ class App:
 
         # --- 탭 4 (4.3.0): 이미지 처리 모델(글자 읽기 / 그림 설명) ---
         self._build_image_model_tab(notebook, win)
-        # --- 탭 5 (4.7.1): 개념 추출 - 예전에는 이미지 처리 모델 탭 안의 구역이었음(동작·설정 키는 그대로) ---
+        # --- 탭 5 (4.7.1): 온톨로지 사용 - 예전에는 이미지 처리 모델 탭 안의 구역이었음(동작·설정 키는 그대로) ---
         self._build_concept_tab(notebook, win)
 
         tk.Button(win, text="닫기", command=win.destroy).pack(anchor="e", padx=10, pady=(0, 10))
@@ -2878,10 +2882,10 @@ class App:
             self._build_image_model_section(body, role, win)
 
     def _build_concept_tab(self, notebook, win):
-        """4.7.1: 설정 > '개념 추출' 탭(이미지 처리 모델 탭 바로 뒤). 내용은 _build_concept_section 그대로이며,
+        """4.7.1: 설정 > '온톨로지 사용' 탭(이미지 처리 모델 탭 바로 뒤). 내용은 _build_concept_section 그대로이며,
         탭을 만들거나 바꿀 때 개념 모듈(concept_extract)을 import하지 않는다(별도 창·grab·focus 처리 없음)."""
         outer = tk.Frame(notebook)
-        notebook.add(outer, text="개념 추출")
+        notebook.add(outer, text="온톨로지 사용")
         intro = tk.Label(
             outer,
             text="등록한 문서 조각을 LLM으로 회사 개념 목록에 분류하는 기능입니다(기본 꺼짐). [저장] → [시험 추출] 통과 "
@@ -2898,7 +2902,7 @@ class App:
         intro.bind("<Configure>", wrap_intro)
         top_row = tk.Frame(outer)
         top_row.pack(fill="x", padx=10, pady=(0, 4))
-        ui_theme.make_button(top_row, "매뉴얼 열기 (이미지 처리 모델 연결 방법 - 개념 추출 절)",
+        ui_theme.make_button(top_row, "매뉴얼 열기 (이미지 처리 모델 연결 방법 - 온톨로지 사용 절)",
                              self._show_model_connect_guide, kind="ghost").pack(side="left")
 
         canvas = tk.Canvas(outer, highlightthickness=0)
@@ -2910,7 +2914,7 @@ class App:
         body_window = canvas.create_window((0, 0), window=body, anchor="nw")
         body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda e: canvas.itemconfig(body_window, width=e.width))
-        self._build_concept_section(body, win)  # 4.7.0: 개념 추출(기본 사용 안 함)
+        self._build_concept_section(body, win)  # 4.7.0: 온톨로지 사용(기본 사용 안 함)
 
     # 4.4.1: "추출할 이미지 크기" 선택지 (표시 이름, 페이지 대비 %). 마지막은 직접 입력.
     _IMAGE_SIZE_PRESETS = (
@@ -3343,7 +3347,7 @@ class App:
         return text, ui_theme.WARNING, "모델 설치 여부를 확인하지 못했습니다(API 키가 필요한 설정인지 확인).", ""
 
     # ------------------------------------------------------------------
-    # 4.7.0: 설정 > "개념 추출" 구역(기본 사용 안 함). 4.7.1부터 이미지 처리 모델 탭에서 분리한 별도 탭 "개념 추출" 안에
+    # 4.7.0: 설정 > "온톨로지 사용" 구역(기본 사용 안 함). 4.7.1부터 이미지 처리 모델 탭에서 분리한 별도 탭 "온톨로지 사용" 안에
     # 만든다(_build_concept_tab). 별도 창·grab·focus 처리는 하지 않는다. 상태 판정은
     # vision_models.concept_status_view(순수 함수), 점검은 vision_models.concept_check(GET 모델 목록만),
     # [시험 추출]만 concept_extract를 import한다(버튼을 눌렀을 때). 키·문서 본문은 화면·로그에 쓰지 않는다.
@@ -3357,15 +3361,15 @@ class App:
     }
 
     def _concept_state(self) -> dict:
-        """개념 추출 실행 상태(마지막 점검 결과 등). 창 없이 만든 시험용 App에서도 쓰도록 필요할 때 만든다."""
+        """온톨로지 사용 실행 상태(마지막 점검 결과 등). 창 없이 만든 시험용 App에서도 쓰도록 필요할 때 만든다."""
         state = self.__dict__.get("_concept_state_dict")
         if state is None:
             state = {"check": None, "checking": False}
             self.__dict__["_concept_state_dict"] = state
         return state
 
-    _CONCEPT_MAIN_OFF_TIP = ("사용 안 함 - 개념 추출은 기본 꺼짐입니다. 꺼져 있으면 점검·LLM 호출·서버 요청을 하지 않습니다.\n"
-                             "켜려면: 설정 > 개념 추출 탭에서 [저장] → [시험 추출] 통과 → [켜기] (이 줄을 누르면 열림)")
+    _CONCEPT_MAIN_OFF_TIP = ("사용 안 함 - 온톨로지 사용은 기본 꺼짐입니다. 꺼져 있으면 점검·LLM 호출·서버 요청을 하지 않습니다.\n"
+                             "켜려면: 설정 > 온톨로지 사용 탭에서 [저장] → [시험 추출] 통과 → [켜기] (이 줄을 누르면 열림)")
     _CONCEPT_MAIN_MEANINGS = {  # 툴팁 첫 줄: 상태가 무슨 뜻인지
         vision_models.STATUS_OK: "정상 - LLM 서버와 모델을 확인했습니다. 등록이 끝난 문서를 개념 분류할 수 있는 상태입니다.",
         vision_models.STATUS_WARN: "주의 - 연결은 됐지만 그대로는 쓸 수 없는 부분이 있습니다(모델 없음·외부 주소 허용 필요 등).",
@@ -3376,12 +3380,12 @@ class App:
     }
 
     def _concept_main_view(self) -> tuple[str, str, str]:
-        """4.7.1: 메인 화면 개념 추출 줄의 (줄 글자, 색, 툴팁 설명). 줄에는 상태(기호+글자)와 엔진·범위·모델을 바로
+        """4.7.1: 메인 화면 온톨로지 사용 줄의 (줄 글자, 색, 툴팁 설명). 줄에는 상태(기호+글자)와 엔진·범위·모델을 바로
         보이고, 툴팁은 설명(뜻·사유·마지막 점검·해결 방법)만. 설정값과 이미 받은 점검 결과(설정 탭 상태 박스와 같은
         _concept_state, vision_models.concept_status_view)만 읽는 순수 표시 - 점검·LLM 호출·서버 요청·개념 모듈
         import를 하지 않는다. 꺼져 있으면 설정값도 읽지 않는다. 키·주소 경로·문서 내용은 넣지 않는다."""
         if not vision_models.concept_enabled(register.CONFIG):
-            return "개념 추출: – 사용 안 함", ui_theme.SUBTEXT, self._CONCEPT_MAIN_OFF_TIP
+            return "온톨로지 사용: – 사용 안 함", ui_theme.SUBTEXT, self._CONCEPT_MAIN_OFF_TIP
         state = self._concept_state()
         settings = register.image_model_settings(vision_models.ROLE_CONCEPT)
         check = state["check"]
@@ -3391,11 +3395,15 @@ class App:
             check = None
         kind, lines = vision_models.concept_status_view(enabled=True, settings=settings, check=check,
                                                         checking=state["checking"])
-        text = "개념 추출: " + " · ".join([lines[0], lines[1], lines[2]])  # 상태 / 엔진·범위 / 모델
+        text = "온톨로지 사용: " + " · ".join([lines[0], lines[1], lines[2]])  # 상태 / 엔진·범위 / 모델
+        short, sync_lines = self._concept_sync_status()
+        if short:
+            text += " · " + short  # 4.8.0: 서버 연동 상태(구버전·대기 N건·재분류 가능 N 등)
         tip = [self._CONCEPT_MAIN_MEANINGS.get(kind, "")]
         if len(lines) > 4:
             tip.append("사유: " + lines[4])
         tip.append(lines[3])  # 마지막 점검: 시각
+        tip += sync_lines
         if kind == vision_models.STATUS_OK:
             tip.append("조치: 추가로 할 일은 없습니다.")
             return text, self._CONCEPT_BOX_COLORS[kind][0], "\n".join(t for t in tip if t)
@@ -3421,12 +3429,39 @@ class App:
             elif "외부" in headline or headline == "주소 형식 오류":
                 fixes.append("이 PC 주소를 쓰거나, 설정에서 '외부 주소로 문서 내용 전송 허용'을 켜고 https 주소를 쓰세요.")
         if kind != vision_models.STATUS_CHECKING:
-            fixes.append("설정 > 개념 추출 탭에서 [점검]으로 다시 확인할 수 있습니다(이 줄을 누르면 열림).")
+            fixes.append("설정 > 온톨로지 사용 탭에서 [점검]으로 다시 확인할 수 있습니다(이 줄을 누르면 열림).")
         tip += ["해결 방법: " + f for f in fixes]
         return text, self._CONCEPT_BOX_COLORS[kind][0], "\n".join(t for t in tip if t)
 
+    @staticmethod
+    def _concept_sync_status() -> tuple[str, list[str]]:
+        """4.8.0: 서버 연동 상태(짧은 글, 줄 목록). 켠 뒤 연동 모듈이 이미 불려 있을 때만 메모리 값을 읽는다
+        (import·네트워크·파일 읽기 없음). 개념 이름·파일 이름·키는 없다."""
+        module = sys.modules.get("concept_sync")
+        manager = module.peek_manager() if module is not None else None
+        if manager is None:
+            return "", []
+        try:
+            return manager.short_status(), manager.status_lines()
+        except Exception:  # noqa: BLE001 - 표시 실패는 무시
+            return "", []
+
+    @staticmethod
+    def _concept_stop_current(recheck: bool = False):
+        """4.8.0: 진행 중인 백그라운드 분류를 멈춘다([끄기]·[저장]). 연동 모듈이 이미 불려 있고 관리자가 있을 때만
+        (꺼진 상태로 한 번도 안 켰으면 import·관리자 생성 없음). recheck=True면 아직 분류하지 않은 파일을
+        '재점검 필요'로 건너뜀 목록에 남긴다."""
+        module = sys.modules.get("concept_sync")
+        manager = module.peek_manager() if module is not None else None
+        if manager is None:
+            return
+        try:
+            manager.stop_current(module.ce.REASON_RECHECK if recheck else "")
+        except Exception as e:  # noqa: BLE001 - 멈추기 실패가 설정 저장을 막지 않게
+            app_logger.warning("개념 분류 중지 실패(%s)", type(e).__name__)
+
     def _on_concept_main_click(self, _event=None):
-        """4.7.1: 메인 화면 개념 추출 줄을 누르면(또는 Enter/Space) 설명 툴팁을 닫고 설정 > 개념 추출 탭을 연다."""
+        """4.7.1: 메인 화면 온톨로지 사용 줄을 누르면(또는 Enter/Space) 설명 툴팁을 닫고 설정 > 온톨로지 사용 탭을 연다."""
         tooltip = self.__dict__.get("_concept_main_tooltip")
         if tooltip is not None:
             tooltip._hide()
@@ -3434,7 +3469,7 @@ class App:
         return "break"
 
     def _refresh_concept_main_status(self):
-        """메인 화면 개념 추출 줄 갱신(Tk 메인 스레드에서만). 줄이 없거나(시험용 App) 창이 닫혔으면 아무것도 안 함."""
+        """메인 화면 온톨로지 사용 줄 갱신(Tk 메인 스레드에서만). 줄이 없거나(시험용 App) 창이 닫혔으면 아무것도 안 함."""
         label = self.__dict__.get("concept_main_label")
         if label is None:
             return
@@ -3450,7 +3485,7 @@ class App:
             tooltip.set_text(tip)  # 떠 있는 설명 창도 갱신(QA L-4)
 
     def _concept_startup_check(self):
-        """4.7.0: 개념 추출을 켠 경우에만 시작 10초 뒤 백그라운드로 점검한다. 꺼져 있으면 아무것도 하지 않는다
+        """4.7.0: 온톨로지 사용을 켠 경우에만 시작 10초 뒤 백그라운드로 점검한다. 꺼져 있으면 아무것도 하지 않는다
         (타이머·스레드·네트워크·개념 모듈 import 없음)."""
         if not vision_models.concept_enabled(register.CONFIG):
             return
@@ -3471,14 +3506,19 @@ class App:
                 state["check"] = result
                 if not result.usable:
                     self.log(f"[개념 분류] 점검: {result.headline} - 개념 분류만 건너뛰고 등록은 그대로 합니다.")
+            # 4.8.0: 저장소별 서버 개념 목록 확인(30분 보관)과 재전송 대기열 처리를 백그라운드로(켠 경우에만)
+            try:
+                self._concept_start_sync()
+            except Exception:  # noqa: BLE001 - 연동 시작 실패가 앱을 막지 않게
+                app_logger.warning("개념 분류 연동 시작 실패")
             # 설정 화면이 열려 있으면 상태 박스를 새로 그린다(Tk 메인 스레드에서, 창이 닫혔으면 무시)
             self.root.after(0, self._refresh_concept_box_if_open)
 
         self._run_in_worker(self.root, lambda: vision_models.concept_check(settings, allow), done)
 
     def _refresh_concept_box_if_open(self):
-        """4.7.0 QA L5: 열려 있는 설정 화면의 개념 추출 상태 박스를 갱신한다. 창이 없거나 닫혔으면 아무것도 안 함.
-        4.7.1: 메인 화면 개념 추출 줄도 함께 갱신한다."""
+        """4.7.0 QA L5: 열려 있는 설정 화면의 온톨로지 사용 상태 박스를 갱신한다. 창이 없거나 닫혔으면 아무것도 안 함.
+        4.7.1: 메인 화면 온톨로지 사용 줄도 함께 갱신한다."""
         self._refresh_concept_main_status()
         widgets = self.__dict__.get("concept_widgets")
         refresh = widgets.get("refresh") if isinstance(widgets, dict) else None
@@ -3490,10 +3530,48 @@ class App:
         except tk.TclError:  # 창(또는 루트)이 이미 닫힘
             pass
 
-    def _concept_after_registration(self, run_report: dict, aborted: bool):
-        """4.7.0: 파일 등록이 끝난 뒤(작업 스레드). 꺼져 있으면 바로 끝(개념 모듈 import·네트워크 없음).
-        켜져 있어도 지금은 서버가 개념 목록을 주지 않아(게이트웨이 개념 기능 배포 전) 분류하지 않고, 등록한 파일을
-        '건너뜀'으로 기록만 한다. 점검 실패도 같은 방식 - 등록 결과에는 영향 없음."""
+    def _concept_host(self):
+        """4.8.0: 연동 작업(concept_sync)이 쓰는 접근 함수들. 켠 경우에만 부른다(concept_sync를 import함)."""
+        import concept_sync  # 켠 사용자만(지연 import)
+        state = self._concept_state()
+
+        def refresh():
+            try:
+                self.root.after(0, self._refresh_concept_box_if_open)
+            except Exception:  # noqa: BLE001 - 창이 닫힘
+                pass
+
+        return concept_sync.Host(
+            enabled=lambda: vision_models.concept_enabled(register.CONFIG),
+            settings=lambda: register.image_model_settings(vision_models.ROLE_CONCEPT),
+            allow_external=lambda: vision_models.concept_allow_external(register.CONFIG),
+            threshold=lambda: vision_models.concept_threshold(register.CONFIG),
+            get_check=lambda: state["check"],
+            set_check=lambda check: state.__setitem__("check", check),
+            busy=lambda: bool(self.__dict__.get("_registration_running")),  # 등록 중에는 분류 멈춤
+            log=self.log,
+            refresh=refresh,
+        )
+
+    @staticmethod
+    def _concept_configured_stores() -> list[str]:
+        """주소가 설정된 저장소(store 값). 키·주소는 돌려주지 않는다."""
+        pairs = (("mine", register.MCP_URL), ("shared", register.MCP_URL_SHARED),
+                 ("proposal", register.MCP_URL_PROPOSAL))
+        return [store for store, url in pairs if not register._is_placeholder_url(url or "")]
+
+    def _concept_start_sync(self):
+        """4.8.0: 켠 경우에만 저장소별 어휘 확인·대기열 재전송을 백그라운드로 시작(꺼져 있으면 아무것도 안 함)."""
+        if not vision_models.concept_enabled(register.CONFIG):
+            return
+        import concept_sync  # 켠 사용자만(지연 import)
+        concept_sync.get_manager().start_background(self._concept_host(), self._concept_configured_stores())
+
+    def _concept_after_registration(self, run_report: dict, aborted: bool, chunks: dict | None = None):
+        """4.7.0/4.8.0: 파일 등록이 끝난 뒤(등록 작업 스레드). 꺼져 있으면 바로 끝(개념 모듈 import·네트워크 없음).
+        켜져 있으면 등록에 성공한 파일의 텍스트 청크(chunks = register.CONCEPT_CHUNK_SINK로 모은 것)를 백그라운드 분류에
+        넘긴다(concept_sync - 바로 돌아오므로 등록 시간은 그대로). 점검 전·재점검 필요·점검 실패면 분류하지 않고
+        '건너뜀'으로 기록만 한다. 어느 경우에도 등록 결과에는 영향 없음."""
         if not vision_models.concept_enabled(register.CONFIG):
             return
         import concept_extract  # 켠 사용자만(지연 import)
@@ -3502,24 +3580,48 @@ class App:
             return
         ok_states = (source_trash.FILE_OK, source_trash.FILE_KEEP_ORIGINAL)
         # 결과 키는 source_trash가 경로를 정규화한 값(normcase+abspath) - 같은 규칙으로 원래 파일 이름을 찾는다
-        names = [Path(p).name for p in (run_report.get("files") or [])
-                 if status.get(source_trash._key(p)) in ok_states]
-        # 점검 결과가 지금 저장된 설정에 대한 것이 아니면(점검 뒤 설정 변경) '재점검 필요'로 건너뜀
+        ok_paths = [p for p in (run_report.get("files") or []) if status.get(source_trash._key(p)) in ok_states]
+        names = [Path(p).name for p in ok_paths]
+        # 점검 결과가 지금 저장된 설정에 대한 것이 아니면(점검 뒤 설정·키 변경) '재점검 필요'로 건너뜀
         saved_sig = vision_models.concept_signature(register.image_model_settings(vision_models.ROLE_CONCEPT),
                                                     vision_models.concept_allow_external(register.CONFIG))
         reason = concept_extract.skip_reason(self._concept_state()["check"], None, saved_sig)
-        if not reason or not names:
+        if reason == concept_extract.REASON_NO_VOCAB:
+            reason = ""  # 점검은 통과 - 서버 개념 목록은 저장소별로 백그라운드에서 확인
+        if reason:
+            if names:
+                concept_extract.SKIPPED.add_many(names, reason)
+                self.log(f"[개념 분류] 건너뜀: {reason} (등록한 파일 {len(names)}개 - 등록은 정상 완료, "
+                         "설정 > 온톨로지 사용 탭에서 목록 확인)")
             return
-        concept_extract.SKIPPED.add_many(names, reason)
-        self.log(f"[개념 분류] 건너뜀: {reason} (등록한 파일 {len(names)}개 - 등록은 정상 완료, "
-                 "설정 > 개념 추출 탭에서 목록 확인)")
+        jobs = self._concept_jobs(ok_paths, chunks or {})
+        if jobs:
+            import concept_sync  # 켠 사용자만(지연 import)
+            concept_sync.get_manager().submit(jobs, self._concept_host())
+
+    @staticmethod
+    def _concept_jobs(ok_paths, chunks: dict) -> list:
+        """등록에 성공한 파일의 (저장소, source)별 청크 -> concept_sync.Job 목록(그림만 있는 파일 등은 없음)."""
+        import concept_sync
+        truncated = chunks.get("_truncated") or set()
+        by_source = {register.normalize_source(str(p)): Path(p).name for p in ok_paths}
+        jobs = []
+        for key, chunk_map in chunks.items():
+            if not (isinstance(key, tuple) and len(key) == 2) or not chunk_map:
+                continue
+            store_tool, source = key
+            store = concept_sync.store_for_tool(store_tool)
+            if store is None or source not in by_source:
+                continue
+            jobs.append(concept_sync.Job(store, source, by_source[source], dict(chunk_map), key in truncated))
+        return jobs
 
     def _build_concept_section(self, parent, win):
         role = vision_models.ROLE_CONCEPT
         saved = register.image_model_settings(role)
         keys = list(vision_models.CONCEPT_PROVIDER_KEYS)
         labels = [vision_models.provider_label(k) for k in keys]
-        frame = tk.LabelFrame(parent, text="개념 추출 (문서 조각을 회사 개념 목록으로 분류 - 기본 사용 안 함)",
+        frame = tk.LabelFrame(parent, text="온톨로지 사용 (문서 조각을 회사 개념 목록으로 분류 - 기본 사용 안 함)",
                               font=(KOREAN_FONT, 10, "bold"), padx=10, pady=6)
         frame.pack(fill="x", padx=(0, 10), pady=(4, 8))
 
@@ -3541,8 +3643,8 @@ class App:
             frame, anchor="w", justify="left", fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9),
             text="등록이 끝난 문서 조각을 LLM이 읽고 서버가 정한 회사 개념 목록 안에서 골라 표시하는 기능입니다(검색 "
                  "보강용). 기본은 '사용 안 함'이며, 켜지 않으면 점검·LLM 호출·서버 요청을 전혀 하지 않습니다. 켜도 "
-                 "등록 자체는 그대로이고, 점검에 실패하면 개념 분류만 건너뜁니다. 서버(게이트웨이)의 개념 기능이 아직 "
-                 "배포되지 않아 지금은 켜도 실제 분류는 하지 않고 '건너뜀'으로만 기록합니다.")).pack(fill="x", pady=(0, 4))
+                 "등록 자체는 그대로이고, 점검에 실패하거나 서버(게이트웨이)가 구버전이거나 그 저장소에 개념 기능이 꺼져 "
+                 "있으면 개념 분류만 건너뜁니다. 개인 저장소 문서는 외부 LLM 주소로 보내지 않습니다.")).pack(fill="x", pady=(0, 4))
 
         # 상태 박스: 왼쪽 색 띠 + 연한 배경 + 기호·글자(색 없이도 구분되게)
         box = tk.Frame(frame, bg=ui_theme.NEUTRAL_SOFT)
@@ -3697,7 +3799,8 @@ class App:
                 widget.config(bg=soft)
             stripe.config(bg=stripe_color)
             head_label.config(text=lines[0], fg=stripe_color)
-            body_label.config(text="\n".join(lines[1:]))
+            sync_lines = self._concept_sync_status()[1] if enabled else []  # 4.8.0: 서버 연동 상태
+            body_label.config(text="\n".join(lines[1:] + sync_lines))
             toggle_note.config(text="현재: 사용 중" if enabled else "현재: 사용 안 함")
             disable_btn.config(state="normal" if enabled else "disabled")
             enable_btn.config(state="normal" if (not enabled and can_enable()) else "disabled")
@@ -3777,7 +3880,7 @@ class App:
             if trial:
                 # [시험 추출]: 짧은 고정 문장을 보낸다(실제 문서 아님). 이 PC가 아닌 주소면 한 번 확인.
                 if vision_models.is_external(settings.url) and not messagebox.askyesno(
-                        "개념 추출 시험", "이 PC가 아닌 LLM 서버로 프로그램에 들어 있는 시험 문장 1개를 보냅니다"
+                        "온톨로지 사용 시험", "이 PC가 아닌 LLM 서버로 프로그램에 들어 있는 시험 문장 1개를 보냅니다"
                                        "(실제 문서는 보내지 않음). 계속할까요?",
                         icon="warning", default="no", parent=win):
                     return
@@ -3849,24 +3952,32 @@ class App:
             saved.provider, saved.url, saved.model = provider, url, model_var.get().strip()
             saved.api_key = "" if provider == "ollama" else key_entry.get()
             app_state["check"] = None  # 설정이 바뀌었을 수 있어 등록 후 판단용 점검 결과는 초기화(재점검 필요)
-            self._log_config_saved(f"개념 추출({vision_models.provider_label(provider)}"
+            # 4.8.0(보안 S-M1): 진행 중인 백그라운드 분류도 멈춘다 - 남은 조각을 예전 설정(LLM 주소·외부 허용)으로 보내지
+            # 않게. 아직 분류하지 않은 파일은 '재점검 필요'로 남긴다(연동 모듈이 불려 있을 때만, import 없음).
+            self._concept_stop_current(recheck=True)
+            self._log_config_saved(f"온톨로지 사용({vision_models.provider_label(provider)}"
                                    + (f" / {saved.model}" if saved.model else "") + ")", ok)
             refresh_box()
 
         def enable():
             if not can_enable():
-                messagebox.showinfo("개념 추출 켜기", "먼저 [저장]한 설정으로 [시험 추출]을 통과해야 켤 수 있습니다.",
+                messagebox.showinfo("온톨로지 사용 켜기", "먼저 [저장]한 설정으로 [시험 추출]을 통과해야 켤 수 있습니다.",
                                     parent=win)
                 return
             ok = register.set_concept_enabled(True)
             app_state["check"] = local["trial"]
             local["last"] = local["trial"]
-            self._log_config_saved("개념 추출 켬", ok)
+            self._log_config_saved("온톨로지 사용 켬", ok)
+            try:
+                self._concept_start_sync()  # 4.8.0: 저장소별 서버 개념 목록 확인·대기열 재전송(백그라운드)
+            except Exception:  # noqa: BLE001
+                app_logger.warning("개념 분류 연동 시작 실패")
             refresh_box()
 
         def disable():
             ok = register.set_concept_enabled(False)
-            self._log_config_saved("개념 추출 끔", ok)
+            self._log_config_saved("온톨로지 사용 끔", ok)
+            self._concept_stop_current()  # 4.8.0: 진행 중인 분류는 다음 확인 지점에서 멈춤(대기열은 유지)
             refresh_box()
 
         provider_box.bind("<<ComboboxSelected>>", lambda e: show_fields(current_provider()))
@@ -4082,8 +4193,8 @@ class App:
         ):
             put(line, "bullet")
 
-        put("개념 추출 (4.7.0, 기본 사용 안 함)\n", "h2")
-        put("[설정...] > '개념 추출' 탭('이미지 처리 모델' 탭 바로 오른쪽, 4.7.1부터 별도 탭)은 등록이 끝난 문서 조각을 "
+        put("온톨로지 사용 (4.7.0, 4.8.0에서 '개념 추출'에서 이름 변경, 기본 사용 안 함)\n", "h2")
+        put("[설정...] > '온톨로지 사용' 탭('이미지 처리 모델' 탭 바로 오른쪽, 4.7.1부터 별도 탭)은 등록이 끝난 문서 조각을 "
             "LLM이 읽고 회사 개념 목록 안에서 골라 표시하는 기능입니다. 기본은 '사용 안 함'이며, 켜지 않으면 점검·LLM "
             "호출·서버 요청을 전혀 하지 않아 지금과 똑같이 동작합니다.\n")
         put("켜면 문서 조각의 본문(글자 내용)이 설정한 LLM 서버로 전송됩니다. 기본 주소는 이 PC(Ollama, "
@@ -4095,14 +4206,30 @@ class App:
             "④ [시험 추출](프로그램에 들어 있는 짧은 시험 문장 하나만 보냄) → ⑤ 통과하면 [켜기]\n",
             "한 번 [저장]한 설정과 [켜기]/[끄기] 상태는 config.json에 저장돼 프로그램을 다시 실행해도 유지됩니다(다시 켤 "
             "필요 없음). 켜 둔 경우 시작 10초 뒤 자동으로 한 번 점검합니다.\n",
-            "메인 화면 키 상태 줄 아래 '개념 추출:' 줄에서 사용 여부와 연결 상태(색·기호·엔진·모델)를 바로 볼 수 있고, "
+            "메인 화면 키 상태 줄 아래 '온톨로지 사용:' 줄에서 사용 여부와 연결 상태(색·기호·엔진·모델)를 바로 볼 수 있고, "
             "마우스를 올리면 뜻·사유·마지막 점검 시각·해결 방법이 설명으로 뜹니다. 그 줄을 누르면 이 탭이 열립니다.\n",
             "상태 박스: 초록 ✓ 정상 / 주황 ! 주의(모델 없음·외부 주소 허용 필요) / 빨강 ✗ 실패(서버 꺼짐·인증 실패·"
             "쓸 수 없는 주소) / 회색 – 사용 안 함·점검 전 / 파랑 … 점검 중. 엔진·범위(이 PC/사내/외부)·모델·마지막 "
             "점검 시각·사유를 함께 보여 주며 API 키와 문서 내용은 표시하지 않습니다.\n",
             "API 키는 config.json에 평문으로 저장됩니다. 점검에 실패하면 개념 분류만 건너뛰고 등록은 그대로 합니다.\n",
-            "서버(게이트웨이)의 개념 기능이 아직 배포되지 않아, 지금은 켜도 실제 분류는 하지 않고 등록한 파일을 "
-            "'건너뜀'으로만 기록합니다(개념 추출 탭에 목록 표시, 이 목록은 프로그램을 닫으면 지워짐).\n",
+            "서버 연동(4.8.0): 켠 경우 등록이 끝난 뒤 백그라운드에서 저장소별 서버 개념 목록(30분 동안 다시 묻지 않음)으로 "
+            "문서 조각을 분류해 서버에 표시합니다. 등록 시간은 그대로이고, 등록 중에는 분류를 잠시 멈춥니다. 파일당 앞 "
+            "300조각까지, 그림 조각은 분류하지 않습니다. 파일 등록만 대상이며, 텍스트 붙여넣기 등록은 온톨로지 사용 "
+            "대상이 아닙니다.\n",
+            "분류 도중에 이 탭에서 설정을 [저장]하거나 [끄기]를 누르면 진행 중인 분류를 바로 멈춥니다. 저장한 설정이 "
+            "점검한 설정과 다르면 남은 조각은 LLM으로 보내지 않고 '재점검 필요'로 남깁니다.\n",
+            "서버가 구버전(개념 기능 없음)이거나 그 저장소에 개념 기능이 꺼져 있으면, 또는 LLM이 꺼져 있으면 분류만 "
+            "건너뛰고 등록은 그대로 합니다(건너뛴 파일은 온톨로지 사용 탭에 목록 표시, 이 목록은 프로그램을 닫으면 지워짐).\n",
+            "개인 저장소 문서는 외부(인터넷·이름 주소) LLM으로 보내지 않습니다(이 PC·사내 주소만). 개인 저장소에는 새 개념 "
+            "후보도 보내지 않습니다.\n",
+            "서버가 바쁘거나 잠시 연결되지 않으면 결과를 재전송 대기열(설정 파일과 같은 폴더의 concept_queue.json)에 두었다가 "
+            "나중에 다시 보냅니다(프로그램을 다시 실행해도 이어서). 형식 오류·권한 없음 등 다시 보내도 안 되는 경우는 버리고 "
+            "사유만 상태 박스에 보입니다. 저장소 주소(키)를 바꾸면 예전 주소로 보내려던 대기 항목은 버립니다. 서버 개념 "
+            "목록이 바뀌면 '재분류 가능 N개 파일'로 알려 줍니다(자동으로 다시 분류하지는 않음 - 다시 등록하면 새 목록으로 "
+            "분류).\n",
+            "같은 파일(concept_queue.json)에는 '재분류 가능' 판단을 위해 분류한 파일의 경로와 사용한 개념 목록 판이 최대 "
+            "90일 동안 남습니다(문서 본문은 넣지 않음). 프로그램을 제거할 때 '설정과 데이터도 함께 삭제'를 고르면 함께 "
+            "지워집니다.\n",
         ):
             put(line, "step")
 
@@ -4130,7 +4257,7 @@ class App:
         btn_box = tk.Frame(text, bg="white")
         ui_theme.make_button(btn_box, "설정 열기 (이미지 처리 모델)", self._open_image_model_settings,
                              kind="primary").pack(side="left")
-        ui_theme.make_button(btn_box, "설정 열기 (개념 추출)", self._open_concept_settings,
+        ui_theme.make_button(btn_box, "설정 열기 (온톨로지 사용)", self._open_concept_settings,
                              kind="ghost").pack(side="left", padx=(6, 0))
         window(btn_box)
         g["finish"]()
@@ -5413,6 +5540,9 @@ class App:
         sys.stderr = writer
         run_report: dict = {}
         aborted = False
+        # 4.8.0: 온톨로지 사용을 켠 경우에만 저장에 성공한 텍스트 청크를 메모리에 모은다(꺼져 있으면 None - 4.7.x와 같음)
+        concept_chunks = {} if vision_models.concept_enabled(register.CONFIG) else None
+        sink_token = register.CONCEPT_CHUNK_SINK.set(concept_chunks)
         try:
             self.log(f"이미지 처리: {'켜짐' if process_images else '꺼짐 (텍스트만 등록)'}")
             asyncio.run(
@@ -5427,6 +5557,7 @@ class App:
             self.log(f"[오류] {register.describe_exception(e)}")
             app_logger.exception("파일등록 실패(세션 설정 등 파일 루프 바깥 단계)")
         finally:
+            register.CONCEPT_CHUNK_SINK.reset(sink_token)
             sys.stdout = old_stdout
             sys.stderr = old_stderr
             if trash_originals:
@@ -5436,9 +5567,10 @@ class App:
                     app_logger.exception("원본 휴지통 이동 중 오류")
                     self.log("[휴지통] 오류로 휴지통 이동을 마치지 못했습니다(남은 원본은 그대로 있음 - 위 기록 참고).")
             try:
-                self._concept_after_registration(run_report, aborted)  # 4.7.0: 꺼져 있으면 바로 끝
-            except Exception:  # noqa: BLE001 - 개념 분류 기록 오류는 등록 결과에 영향 없음
-                app_logger.exception("개념 분류 기록 중 오류")
+                self._concept_after_registration(run_report, aborted, concept_chunks)  # 꺼져 있으면 바로 끝
+            except Exception as e:  # noqa: BLE001 - 개념 분류 오류는 등록 결과에 영향 없음
+                # 4.8.0: 예외 문구·트레이스백에 본문·개념 이름이 섞일 수 있어 종류만 남긴다
+                app_logger.warning("개념 분류 기록 중 오류(%s)", type(e).__name__)
             # 4.5.0: [실패 파일 다시 시도] 대상(실패 + 중지·중단으로 시작 안 함). 휴지통 설정도 함께 기억해, 다시 시도로
             # 성공한 파일은 그때 같은 규칙으로 옮긴다.
             retry_state = None

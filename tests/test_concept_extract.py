@@ -542,7 +542,7 @@ class RoleRegressionTests(unittest.TestCase):
                           "caption_api_key": ""})
         self.assertEqual(set(vm.config_updates_for(vm.ROLE_CONCEPT, "custom", "http://10.0.0.1/v1/", "m", "k")),
                          {"concept_provider", "concept_url", "concept_model", "concept_api_key"})
-        self.assertEqual(vm.ROLE_LABELS[vm.ROLE_CONCEPT], "개념 추출")
+        self.assertEqual(vm.ROLE_LABELS[vm.ROLE_CONCEPT], "온톨로지 사용")  # 4.8.0 이름 변경
 
     def test_concept_defaults(self):
         s = vm.role_settings({"concept_api_key": FAKE_KEY}, vm.ROLE_CONCEPT)

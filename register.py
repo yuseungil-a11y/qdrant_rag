@@ -2888,7 +2888,94 @@ async def register_text_chunks_raw(
         stored = await _store_in_batches(session, records, store_tool, TEXT_BATCH_SIZE, progress_callback, "저장")
         if not result:
             result = stored
+        _concept_collect(store_tool, source, prefix, stored)
     return result
+
+
+# ---------------------------------------------------------------
+# 4.8.0: 온톨로지 사용(개념 분류) - 등록이 끝난 텍스트 청크를 메모리에 모으는 곳과 게이트웨이 개념 도구 호출.
+# 기능이 꺼져 있으면 CONCEPT_CHUNK_SINK는 기본값 None이라 _concept_collect는 아무것도 하지 않는다(네트워크 없음).
+# ---------------------------------------------------------------
+CONCEPT_CHUNK_SINK: contextvars.ContextVar = contextvars.ContextVar("register_concept_chunk_sink", default=None)
+CONCEPT_MAX_CHUNKS_PER_FILE = 300  # 설계 8.5: 파일당 텍스트 청크 300개까지만 분류(넘으면 앞 300개, '일부 분류')
+
+
+def _concept_collect(store_tool: str, source: str, prefix: str, stored: list) -> None:
+    """저장에 성공한 텍스트 청크를 sink[(store_tool, source)][chunk_index] = 본문(머리말 제외)으로 모은다.
+    sink(dict)는 gui.py가 온톨로지 사용을 켠 경우에만 등록 실행마다 새로 만들어 넣는다. 본문은 메모리에만 둔다."""
+    sink = CONCEPT_CHUNK_SINK.get()
+    if sink is None:
+        return
+    try:
+        chunks = sink.setdefault((store_tool, source), {})
+        for info, metadata in stored or ():
+            idx = metadata.get("chunk_index") if isinstance(metadata, dict) else None
+            if not isinstance(idx, int) or idx in chunks:
+                continue
+            if len(chunks) >= CONCEPT_MAX_CHUNKS_PER_FILE:
+                sink.setdefault("_truncated", set()).add((store_tool, source))
+                break
+            text = str(info)
+            chunks[idx] = text[len(prefix):] if prefix and text.startswith(prefix) else text
+    except Exception:  # noqa: BLE001 - 모으기 실패가 등록을 막지 않게
+        pass
+
+
+CONCEPT_STORE_URLS = {"mine": "MCP_URL", "shared": "MCP_URL_SHARED", "proposal": "MCP_URL_PROPOSAL"}
+CONCEPT_TOOL_TIMEOUT = 60  # 초 - 어휘 조회·태그 전송 한 번(연결·초기화 포함)의 상한
+
+
+class ConceptToolError(Exception):
+    """게이트웨이 개념 도구 호출 실패. kind: not_configured / unknown_tool / tool_error / bad_response / network /
+    timeout. 문구에는 키를 넣지 않는다(mask_secrets) - 호출하는 쪽(concept_sync)은 kind만 화면·로그에 쓴다."""
+
+    def __init__(self, kind: str, message: str = ""):
+        super().__init__(kind)
+        self.kind = kind
+        self.message = mask_secrets(message or "")[:300]
+
+
+async def _call_concept_tool_async(url: str, tool: str, args: dict):
+    # 다른 게이트웨이 도구(qdrant_list_projects 등)와 같은 방식: 저장소 키 URL로 세션을 열고 call_tool
+    async with streamablehttp_client(url) as mcp_streams:
+        read, write = mcp_streams[0], mcp_streams[1]
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            return await session.call_tool(tool, args)
+
+
+def call_concept_tool(store: str, tool: str, args: dict, timeout: float = CONCEPT_TOOL_TIMEOUT) -> dict:
+    """4.8.0: 개념 도구(qdrant_concept_vocabulary / qdrant_concept_tag)를 store("mine"/"shared"/"proposal")의 저장소
+    키 URL로 부르고 응답 dict를 돌려준다. 작업 스레드(이벤트 루프가 없는 스레드)에서만 부른다. 실패는 ConceptToolError.
+    "Unknown tool"(4.27.x 이하 게이트웨이)은 kind="unknown_tool"."""
+    url = globals().get(CONCEPT_STORE_URLS.get(store, ""), "") or ""
+    if _is_placeholder_url(url):
+        raise ConceptToolError("not_configured")
+    try:
+        result = asyncio.run(asyncio.wait_for(_call_concept_tool_async(url, tool, args), timeout))
+    except (asyncio.TimeoutError, TimeoutError) as e:
+        raise ConceptToolError("timeout") from e
+    except Exception as e:  # noqa: BLE001 - 연결 실패(ExceptionGroup 포함)
+        text = describe_exception(e)
+        raise ConceptToolError("unknown_tool" if "Unknown tool" in text else "network", text) from e
+    if _is_tool_error(result):
+        message = "\n".join(block.text for block in result.content if hasattr(block, "text")) or str(result)
+        raise ConceptToolError("unknown_tool" if "Unknown tool" in message else "tool_error", message)
+    data = _structured_content(result)
+    if isinstance(data, dict) and isinstance(data.get("result"), dict) and len(data) == 1:
+        data = data["result"]  # FastMCP가 dict 반환을 {"result": {...}}로 감싸는 경우
+    if not isinstance(data, dict):
+        data = None
+        for block in result.content:
+            if hasattr(block, "text"):
+                try:
+                    data = json.loads(block.text)
+                    break
+                except Exception:  # noqa: BLE001
+                    pass
+    if not isinstance(data, dict):
+        raise ConceptToolError("bad_response")
+    return data
 
 
 async def register_text_chunks(

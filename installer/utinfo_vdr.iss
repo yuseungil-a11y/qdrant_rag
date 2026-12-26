@@ -102,7 +102,7 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 [CustomMessages]
 korean.KeepSettingsHint=기존에 쓰던 폴더를 선택하면 설정이 유지됩니다.
 korean.BadDirProgramFiles=Program Files, Windows 시스템 폴더, 네트워크 경로, 드라이브 루트, 너무 긴 경로(150자 초과)에는 설치할 수 없습니다.%n다른 폴더를 선택하세요(기본값 권장).%n%n선택한 폴더: %1
-korean.AskDeleteUserData=설정과 데이터도 함께 삭제할까요?%n%n삭제 대상(설치 폴더 안):%n  config.json(서버 주소·인증키·위키 계정), 설정 백업, app.log,%n  incoming, extracted_images, extracted_text, _update 폴더%n%n"아니오"를 누르면 그대로 남겨 두며, 나중에 다시 설치할 때 같은 폴더를 고르면 설정이 유지됩니다.%n%n폴더: %1
+korean.AskDeleteUserData=설정과 데이터도 함께 삭제할까요?%n%n삭제 대상(설치 폴더 안):%n  config.json(서버 주소·인증키·위키 계정), 설정 백업, app.log,%n  concept_queue.json(온톨로지 사용 대기열), incoming, extracted_images, extracted_text, _update 폴더%n%n"아니오"를 누르면 그대로 남겨 두며, 나중에 다시 설치할 때 같은 폴더를 고르면 설정이 유지됩니다.%n%n폴더: %1
 korean.RelaunchFailed=업데이트 설치를 완료하지 못했고, 기존 프로그램을 다시 실행할 수 없는 상태입니다.%n%n아래 설치 파일을 다시 실행해 주세요(설정은 유지됩니다).%n설치 파일: %2%n설치 로그: %1
 
 [Tasks]
@@ -405,6 +405,9 @@ begin
   DeleteIfExists(Base + 'app.log');
   DeleteIfExists(Base + 'app.log.1');
   DeleteIfExists(Base + 'app.log.2');
+  { 4.8.0: 온톨로지 사용 재전송 대기열(문서 경로·개념 이름) }
+  DeleteIfExists(Base + 'concept_queue.json');
+  DeleteIfExists(Base + 'concept_queue.json.tmp');
   if FindFirst(Base + 'config.json.bak-*', FindRec) then
   begin
     try
