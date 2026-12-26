@@ -1167,6 +1167,17 @@ def is_repetitive_text(text: str) -> bool:
     return any(re.search(r"\w", m.group(1)) for m in _REPEAT_LOOP.finditer(text or ""))
 
 
+def is_cloud_only(path) -> bool:
+    """OneDrive 등에만 있고 아직 내려받지 않은 파일인지(4.8.2). 알 수 없으면 False."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    # macOS SF_DATALESS / Windows FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS·OFFLINE
+    return bool(getattr(st, "st_flags", 0) & 0x40000000
+                or getattr(st, "st_file_attributes", 0) & (0x00400000 | 0x00001000))
+
+
 def caption_image(img_path: Path) -> str:
     """설정된 프로그램(기본 Ollama)의 비전 모델로 이미지의 의미를 설명하는 캡션을 생성."""
     settings = image_model_settings(vision_models.ROLE_CAPTION)
@@ -3536,7 +3547,10 @@ async def _register_one_file(sessions, f: Path, i: int, total: int, progress_cal
         # 멈추고, 아직 처리 안 한 나머지 파일들은 시도조차 안 되고 있었다(37개 중 3번째
         # 파일에서 멈춘 사례). 한 파일의 실패가 배치 전체를 막지 않도록 여기서 잡아
         # 기록만 하고 다음 파일로 계속 진행한다.
-        print(f"[오류] {f.name} 등록 실패, 건너뛰고 계속 진행합니다: {describe_exception(e)}")
+        detail = describe_exception(e)
+        if is_cloud_only(f):
+            detail = f"파일을 읽지 못했습니다(클라우드에만 있고 이 PC에 내려받지 않은 파일): {detail}"
+        print(f"[오류] {f.name} 등록 실패, 건너뛰고 계속 진행합니다: {detail}")
         _log.exception("파일 등록 실패: %s", f)  # app.log에 전체 traceback까지 남김
         failed_files.append(f.name)
         _unit_progress(1, 1, "", stored=counter["stored"])

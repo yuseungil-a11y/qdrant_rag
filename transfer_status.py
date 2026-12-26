@@ -79,6 +79,11 @@ def classify_error(text: str) -> tuple[str, str]:
     low = t.lower()
     if "설정되지 않았습니다" in t:
         return ("저장소 주소(키)가 설정되지 않았습니다.", "위쪽 '설정...' 또는 '개인인증키 발급/재발급...'에서 먼저 설정하세요.")
+    # 4.8.2: 파일을 못 읽은 오류("Package not found at …" 등)가 아래 404(서버 주소)로 분류되지 않게 먼저 본다
+    if "파일을 읽지 못했습니다" in t or any(word in low for word in (
+            "package not found at", "failed to open file", "no such file or directory")):
+        return ("파일을 읽지 못했습니다.",
+                "파일이 있는지 확인하세요. 클라우드(OneDrive 등)에만 있는 파일은 내려받은 뒤 다시 등록하세요.")
     if "401" in t or "unauthorized" in low or "인증 실패" in t:
         return ("저장소 키 인증에 실패했습니다.", "위쪽 '개인인증키 발급/재발급...'에서 키를 확인한 뒤 다시 시도하세요.")
     if "404" in t or "not found" in low:
