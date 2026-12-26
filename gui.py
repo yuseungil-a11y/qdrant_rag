@@ -92,7 +92,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.8.4"
+APP_VERSION = "4.8.5"
 
 # 4.5.0: 상단 저장소 키 상태(저장소 체크·등록 시작 때 검사)
 KEY_OK, KEY_NOT_SET, KEY_FAILED, KEY_CHECKING = "ok", "not_set", "failed", "checking"
@@ -104,6 +104,11 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.8.5", "설정 > 온톨로지 사용 탭에 'LLM 서버(Ollama·LM Studio 등, 이 PC 권장·사내 서버 가능)가 필요하다'는 안내 추가. "
+              "온톨로지 사용을 켜 둔 경우 파일 등록을 시작할 때마다 LLM 서버 연결을 한 번 가볍게 확인(모델 목록만, 문서는 "
+              "보내지 않음)하고, 연결되지 않으면 메인 화면에 노랑 경고('LLM 연결 안 됨 – 이번 등록은 개념 분류를 건너뜁니다')와 "
+              "진행 로그 한 줄을 표시한 뒤 그 등록의 개념 분류만 건너뜀. 등록은 그대로 하고 설정은 자동으로 끄지 않으며, "
+              "연결이 회복되면 다음 등록 시작 때 경고가 사라짐"),
     ("4.8.4", "메인 화면 '온톨로지 사용' 줄 아래에 '서버 개념 기능' 줄 추가: 체크한 저장소마다 서버에 개념(온톨로지) 기능이 "
               "적용돼 있는지 '사용 중'(초록)·'사용 안 함'(회색, 관리자 적용 요청 안내)·'확인 불가'(노랑)로 표시. 온톨로지 사용을 "
               "꺼 둬도 보이며, 프로그램 시작·저장소 체크 변경·등록 시작 때만 확인(30분 보관, 주소가 없는 저장소는 '서버 설정 필요')"),
@@ -707,6 +712,14 @@ class App:
         root.bind("<Configure>", lambda e: self._concept_main_tooltip._hide() if e.widget is root else None,
                   add="+")
         concept_bar.bind("<Configure>", lambda e: self.concept_main_label.config(wraplength=max(e.width - 8, 150)))
+        # 4.8.5: 등록 시작 때 LLM 연결 확인이 실패하면 온톨로지 사용 줄 바로 아래에 보이는 경고 한 줄(평소엔 숨김 -
+        # _refresh_concept_main_status가 concept_bar 바로 뒤에 pack/pack_forget). 상태 문구만, 키·주소 없음.
+        self._concept_bar = concept_bar
+        self._concept_warn_padx = px(14)
+        self.concept_llm_warn_label = tk.Label(root, text="", fg=ui_theme.WARNING, bg=PAGE, font=(KOREAN_FONT, 8),
+                                               anchor="w", justify="left")
+        concept_bar.bind("<Configure>", lambda e: self.concept_llm_warn_label.config(
+            wraplength=max(e.width - 8, 150)), add="+")
         self._refresh_concept_main_status()
         self._build_server_concept_bar(root)  # 4.8.4: 서버 개념 기능 상태 줄(온톨로지 사용 줄 바로 아래)
 
@@ -2501,6 +2514,12 @@ class App:
              "엔진·범위·모델을 색과 기호로 바로 보여 줍니다. 마우스를 올리면 그 상태의 뜻·사유·마지막 점검 시각·해결 "
              "방법이 설명으로 뜨고, 누르면(또는 Tab으로 옮겨 Enter) 설정 > '온톨로지 사용' 탭이 열립니다. 꺼져 있으면 점검·LLM "
              "호출을 하지 않고 저장된 설정만 읽어 표시합니다."),
+            ("LLM 서버 필요·등록 시작 연결 확인 (4.8.5)", "온톨로지 사용에는 LLM 서버가 필요합니다. 이 PC에 Ollama나 LM "
+             "Studio 같은 LLM 프로그램을 설치해 실행해 두세요(이 PC 권장, 사내 LLM 서버도 쓸 수 있음). 켜 둔 동안에는 파일 "
+             "등록을 시작할 때마다 LLM 서버 연결을 한 번 확인합니다(모델 목록만 묻고 문서는 보내지 않음, 등록은 기다리지 "
+             "않음). 연결되지 않으면 '온톨로지 사용' 줄 아래에 노랑 '⚠ LLM 연결 안 됨 – 이번 등록은 개념 분류를 "
+             "건너뜁니다'가 보이고 진행 로그에도 한 줄 남습니다. 등록은 그대로 하고 설정은 자동으로 끄지 않으며, LLM을 다시 "
+             "켜면 다음 등록 시작 때(또는 설정 탭 [점검]) 경고가 사라집니다."),
             ("서버 개념 기능 줄 (4.8.4)", "'온톨로지 사용' 줄 바로 아래 '서버 개념 기능:' 줄은 체크한 저장소마다 서버(관리자)가 "
              "그 저장소에 개념(온톨로지) 기능을 적용해 두었는지 보여 줍니다: 초록 ✓ 사용 중 / 회색 – 사용 안 함(분류 결과를 "
              "보내도 쓰이지 않으니 관리자에게 적용 요청) / 노랑 ? 확인 불가(구버전 서버·연결 안 됨 - 등록·분류에는 영향 "
@@ -3392,7 +3411,8 @@ class App:
 
     _CONCEPT_MAIN_OFF_TIP = ("사용 안 함 - 온톨로지 사용은 기본 꺼짐입니다. 꺼져 있으면 점검·LLM 호출·서버 요청을 하지 않습니다.\n"
                              "(아래 '서버 개념 기능' 줄은 서버에 적용 여부만 묻는 별개의 표시입니다.)\n"
-                             "켜려면: 설정 > 온톨로지 사용 탭에서 [저장] → [시험 추출] 통과 → [켜기] (이 줄을 누르면 열림)")
+                             "켜려면: 설정 > 온톨로지 사용 탭에서 [저장] → [시험 추출] 통과 → [켜기] (이 줄을 누르면 열림)\n"
+                             "LLM 서버(이 PC의 Ollama·LM Studio 등 권장, 사내 LLM 서버도 가능)가 실행 중이어야 합니다.")
     _CONCEPT_MAIN_MEANINGS = {  # 툴팁 첫 줄: 상태가 무슨 뜻인지
         vision_models.STATUS_OK: "정상 - LLM 서버와 모델을 확인했습니다. 등록이 끝난 문서를 개념 분류할 수 있는 상태입니다.",
         vision_models.STATUS_WARN: "주의 - 연결은 됐지만 그대로는 쓸 수 없는 부분이 있습니다(모델 없음·외부 주소 허용 필요 등).",
@@ -3492,7 +3512,8 @@ class App:
         return "break"
 
     def _refresh_concept_main_status(self):
-        """메인 화면 온톨로지 사용 줄 갱신(Tk 메인 스레드에서만). 줄이 없거나(시험용 App) 창이 닫혔으면 아무것도 안 함."""
+        """메인 화면 온톨로지 사용 줄 갱신(Tk 메인 스레드에서만). 줄이 없거나(시험용 App) 창이 닫혔으면 아무것도 안 함.
+        4.8.5: 그 아래 'LLM 연결 안 됨' 경고 줄도 함께 보이거나 숨긴다."""
         label = self.__dict__.get("concept_main_label")
         if label is None:
             return
@@ -3501,6 +3522,7 @@ class App:
                 return
             text, color, tip = self._concept_main_view()
             label.config(text=text, fg=color)
+            self._render_concept_llm_warning()
         except tk.TclError:
             return
         tooltip = self.__dict__.get("_concept_main_tooltip")
@@ -3675,6 +3697,137 @@ class App:
         else:
             self._render_server_concept_status()
 
+    # ------------------------------------------------------------------
+    # 4.8.5: 등록 시작 때 LLM 연결 확인(사용자 요청: "온톨로지 기능을 쓰려면 LLM이 설치돼 있어야 한다는 안내… LLM 연결이
+    # 안 되면…"). 논의 결과 설정을 자동으로 끄지는 않는다(일시적 문제로 꺼지면 시험 추출부터 다시 해야 하고, 조용히 꺼진
+    # 걸 모를 수 있음). 대신:
+    # - 온톨로지 사용이 켜져 있을 때만, 파일 등록 시작(_new_upload_stop_event)에서 vision_models.concept_check(설정 형식
+    #   검사 + GET 모델 목록, 짧은 시간 제한 LIST_TIMEOUT - 문서 본문·시험 문장 없음, 모델 실행 없음)를 작업 스레드에서
+    #   한 번 부른다. concept_extract·concept_sync는 import하지 않는다(4.8.0 원칙 - 꺼져 있으면 아무것도 안 함).
+    # - 결과는 시작 점검·[점검]과 같은 자리(_concept_state()["check"])에 넣는다. 실패면 이번 등록이 끝난 뒤
+    #   _concept_after_registration의 기존 판단(concept_extract.skip_reason - '점검 실패: …')이 LLM을 부르지 않고 그 파일들을
+    #   '건너뜀' 목록에 남긴다(백그라운드 분류의 _ensure_check도 같은 결과를 30분 동안 그대로 씀 - 긴 시간 제한 반복 없음).
+    # - 실패면 메인 화면 온톨로지 사용 줄 아래에 노랑 경고 한 줄 + 진행 로그 한 줄(상태 문구만 - 키·주소·모델 이름 없음).
+    #   그 실패 결과가 지금 점검 결과로 남아 있는 동안만 보이고, 다음 확인(다음 등록 시작·[점검]·시작 점검)이 성공하거나
+    #   설정을 [저장]·[끄기]하면 사라진다. 문서 등록 자체는 막지 않는다.
+    # ------------------------------------------------------------------
+    CONCEPT_LLM_REQUIRED_NOTICE = ("온톨로지 사용에는 LLM 서버가 필요합니다. 이 PC에 Ollama나 LM Studio 같은 LLM 프로그램을 "
+                                   "설치해 실행해 두세요(이 PC 권장, 사내 LLM 서버도 쓸 수 있습니다). 켜 둔 동안에는 파일 "
+                                   "등록을 시작할 때마다 LLM 서버 연결을 확인하고, 연결되지 않으면 그 등록의 개념 분류만 "
+                                   "건너뜁니다(등록은 그대로, 설정은 자동으로 끄지 않음).")
+    CONCEPT_LLM_DOWN_WARNING = ("⚠ LLM 연결 안 됨 – 이번 등록은 개념 분류를 건너뜁니다(등록은 그대로, 설정 유지 - 다음 등록 "
+                                "시작 때 다시 확인)")
+    CONCEPT_LLM_UNUSABLE_WARNING = ("⚠ LLM 사용 불가({headline}) – 이번 등록은 개념 분류를 건너뜁니다(등록은 그대로, 설정 "
+                                    "유지 - 다음 등록 시작 때 다시 확인)")
+    # 등록이 끝난 뒤 개념 분류 판단 전에 진행 중인 연결 확인을 기다리는 최대 시간(초, 등록 작업 스레드에서만 - UI 아님).
+    # concept_check는 GET 한 번(LIST_TIMEOUT = 연결 3초 + 읽기 8초)이라 이 안에 끝난다. 대부분 등록이 이보다 길어 기다림 없음.
+    CONCEPT_START_CHECK_WAIT = 15.0
+
+    @staticmethod
+    def _concept_connect_failure(check) -> bool:
+        """LLM 서버에 닿지 못한 실패인지(꺼짐·시간 초과·연결 확인 불가). headline은 concept_check의 고정 문구."""
+        headline = getattr(check, "headline", "") or ""
+        return headline.startswith("LLM 서버") or headline.startswith("응답 없음") or headline == "연결 확인 불가"
+
+    def _concept_llm_warning_text(self) -> str:
+        """메인 화면 경고 줄 글자("" = 숨김). 설정값·이미 받은 결과만 읽는다(네트워크 없음). 켜져 있고, 등록 시작 확인에서
+        실패한 결과가 지금 점검 결과로 그대로 남아 있을 때만."""
+        if not vision_models.concept_enabled(register.CONFIG):
+            return ""
+        state = self._concept_state()
+        failed = state.get("start_fail")
+        if failed is None or state.get("check") is not failed:
+            return ""
+        if self._concept_connect_failure(failed):
+            return self.CONCEPT_LLM_DOWN_WARNING
+        return self.CONCEPT_LLM_UNUSABLE_WARNING.format(headline=getattr(failed, "headline", "") or "점검 실패")
+
+    def _render_concept_llm_warning(self):
+        """경고 줄 보이기/숨기기(Tk 메인 스레드). 줄이 없으면(창 없이 만든 시험용 App) 아무것도 안 함."""
+        label = self.__dict__.get("concept_llm_warn_label")
+        bar = self.__dict__.get("_concept_bar")
+        if label is None or bar is None:
+            return
+        try:
+            text = self._concept_llm_warning_text()
+            label.config(text=text)
+            if text:
+                if not label.winfo_manager():
+                    label.pack(side="top", fill="x", padx=self.__dict__.get("_concept_warn_padx", 14), after=bar)
+            elif label.winfo_manager():
+                label.pack_forget()
+        except tk.TclError:
+            pass
+
+    def _concept_check_llm_on_start(self):
+        """파일 등록 시작 때(Tk 메인 스레드, _new_upload_stop_event). 켜져 있을 때만 LLM 서버 연결을 작업 스레드에서 한 번
+        확인하고 바로 돌아온다(UI 비차단). 꺼져 있거나, 메인 화면 줄이 없거나(창 없이 만든 시험용 App), 이미 확인 중이면
+        아무것도 하지 않는다. 설정(켜기/끄기)은 절대 바꾸지 않는다."""
+        if self.__dict__.get("concept_main_label") is None:
+            return
+        if not vision_models.concept_enabled(register.CONFIG):
+            return
+        state = self._concept_state()
+        pending = state.get("start_pending")
+        if pending is not None and not pending.is_set():
+            return  # 앞 확인이 아직 진행 중(같은 시간 제한 안에 끝남) - 스레드를 더 만들지 않음
+        settings = register.image_model_settings(vision_models.ROLE_CONCEPT)
+        allow = vision_models.concept_allow_external(register.CONFIG)
+        sig = vision_models.concept_signature(settings, allow)
+        done_event = threading.Event()
+        state["start_pending"] = done_event
+        mark_checking = not state["checking"]
+        if mark_checking:
+            state["checking"] = True
+        previous_fail = state.get("start_fail")
+
+        def job():
+            try:
+                try:
+                    check = vision_models.concept_check(settings, allow)
+                except Exception as e:  # noqa: BLE001 - 예외 문구는 쓰지 않는다(종류만)
+                    check = vision_models.ConceptCheck(vision_models.STATUS_FAIL, "연결 확인 불가",
+                                                       f"점검 중 오류({type(e).__name__})", time.time(), signature=sig)
+                # 확인하는 사이 설정을 [저장]으로 바꿨으면(서명이 다름) 그 결과는 쓰지 않는다(새 설정은 '재점검 필요')
+                current = vision_models.concept_signature(register.image_model_settings(vision_models.ROLE_CONCEPT),
+                                                          vision_models.concept_allow_external(register.CONFIG))
+                applied = current == sig and getattr(check, "signature", None) == sig
+                if applied:
+                    state["check"] = check
+                    state["start_fail"] = None if check.usable else check
+                return check, applied
+            finally:
+                if mark_checking:
+                    state["checking"] = False
+                done_event.set()  # 등록 뒤 판단(_concept_after_registration)이 이 신호를 기다린다
+
+        def done(result):
+            if isinstance(result, tuple) and len(result) == 2:
+                check, applied = result
+                if applied and not check.usable:
+                    what = "LLM 연결 안 됨" if self._concept_connect_failure(check) else f"LLM 사용 불가({check.headline})"
+                    self.log(f"[개념 분류] 등록 시작 확인: {what} – 이번 등록은 개념 분류를 건너뜁니다(등록은 그대로, "
+                             "온톨로지 사용 설정은 그대로 - 다음 등록 시작 때 다시 확인).")
+                elif applied and previous_fail is not None:
+                    self.log("[개념 분류] 등록 시작 확인: LLM 연결 회복 – 이번 등록부터 개념 분류를 다시 합니다.")
+            self._refresh_concept_box_if_open()
+
+        try:
+            self._run_in_worker(self.root, job, done)
+        except Exception:  # noqa: BLE001 - 스레드를 못 만들어도 등록은 그대로
+            if mark_checking:
+                state["checking"] = False
+            done_event.set()
+            return
+        self._refresh_concept_main_status()  # '점검 중' 표시
+
+    def _concept_wait_start_check(self):
+        """등록 작업 스레드에서(UI 아님): 등록 시작 때 시작한 연결 확인이 아직 끝나지 않았으면 최대
+        CONCEPT_START_CHECK_WAIT초 기다린다 - 그 결과로 이번 등록의 분류 여부를 정하게(못 기다리면 기존 점검 결과로)."""
+        pending = self._concept_state().get("start_pending")
+        if pending is not None and not pending.is_set():
+            pending.wait(self.CONCEPT_START_CHECK_WAIT)
+
     def _concept_startup_check(self):
         """4.7.0: 온톨로지 사용을 켠 경우에만 시작 10초 뒤 백그라운드로 점검한다. 꺼져 있으면 아무것도 하지 않는다
         (타이머·스레드·네트워크·개념 모듈 import 없음)."""
@@ -3774,6 +3927,9 @@ class App:
         # 결과 키는 source_trash가 경로를 정규화한 값(normcase+abspath) - 같은 규칙으로 원래 파일 이름을 찾는다
         ok_paths = [p for p in (run_report.get("files") or []) if status.get(source_trash._key(p)) in ok_states]
         names = [Path(p).name for p in ok_paths]
+        # 4.8.5: 등록 시작 때의 LLM 연결 확인이 아직 진행 중이면 잠깐 기다린다(이 작업 스레드에서만). 연결되지 않았으면 그
+        # 결과가 아래 점검 결과가 되어 '점검 실패'로 건너뜀 - LLM을 부르지 않는다.
+        self._concept_wait_start_check()
         # 점검 결과가 지금 저장된 설정에 대한 것이 아니면(점검 뒤 설정·키 변경) '재점검 필요'로 건너뜀
         saved_sig = vision_models.concept_signature(register.image_model_settings(vision_models.ROLE_CONCEPT),
                                                     vision_models.concept_allow_external(register.CONFIG))
@@ -3851,6 +4007,11 @@ class App:
         body_label = wrap_label(tk.Label(box_inner, anchor="w", justify="left", bg=ui_theme.NEUTRAL_SOFT,
                                          fg=ui_theme.TEXT, font=(KOREAN_FONT, 9)))
         body_label.pack(fill="x")
+
+        # 4.8.5: [켜기] 바로 위 - LLM 서버가 필요하다는 안내(켜는 순서 안내는 탭 머리말에 있어 여기서는 반복하지 않음)
+        llm_notice = wrap_label(tk.Label(frame, text="ⓘ " + self.CONCEPT_LLM_REQUIRED_NOTICE, anchor="w",
+                                         justify="left", fg=ui_theme.TEXT, font=(KOREAN_FONT, 9)))
+        llm_notice.pack(fill="x", pady=(0, 4))
 
         toggle_row = tk.Frame(frame)
         toggle_row.pack(anchor="w", pady=(0, 6))
@@ -3934,7 +4095,7 @@ class App:
              "model_var": model_var, "model_box": model_box, "key_entry": key_entry, "allow_var": allow_var,
              "threshold_entry": threshold_entry, "check_btn": check_btn, "trial_btn": trial_btn,
              "save_btn": save_btn, "hint_label": hint_label, "skipped_label": skipped_label, "state": local,
-             "transfer_note": transfer_note}
+             "transfer_note": transfer_note, "llm_notice": llm_notice}
         self.concept_widgets = w
 
         def current_provider() -> str:
@@ -4398,6 +4559,13 @@ class App:
             "④ [시험 추출](프로그램에 들어 있는 짧은 시험 문장 하나만 보냄) → ⑤ 통과하면 [켜기]\n",
             "한 번 [저장]한 설정과 [켜기]/[끄기] 상태는 config.json에 저장돼 프로그램을 다시 실행해도 유지됩니다(다시 켤 "
             "필요 없음). 켜 둔 경우 시작 10초 뒤 자동으로 한 번 점검합니다.\n",
+            "LLM 서버 필요(4.8.5): 온톨로지 사용에는 LLM 서버가 있어야 합니다. 이 PC에 Ollama나 LM Studio 같은 LLM "
+            "프로그램을 설치해 실행해 두세요(이 PC 권장, 사내 LLM 서버도 쓸 수 있습니다). 켜 둔 동안에는 파일 등록을 시작할 "
+            "때마다 LLM 서버 연결을 한 번 확인합니다(모델 목록만 묻고 문서는 보내지 않으며, 등록은 기다리지 않고 바로 "
+            "시작). 연결되지 않으면 메인 화면 '온톨로지 사용' 줄 아래에 노랑 '⚠ LLM 연결 안 됨 – 이번 등록은 개념 분류를 "
+            "건너뜁니다'와 진행 로그 한 줄이 나오고, 그 등록의 파일은 LLM을 부르지 않고 '점검 실패'로 건너뜁니다. 설정은 "
+            "자동으로 끄지 않으므로 LLM을 다시 켜면 다음 등록 시작 때(또는 이 탭의 [점검]) 경고가 사라지고 다시 분류합니다. "
+            "텍스트 붙여넣기 등록은 분류 대상이 아니라 확인하지 않습니다.\n",
             "메인 화면 키 상태 줄 아래 '온톨로지 사용:' 줄에서 사용 여부와 연결 상태(색·기호·엔진·모델)를 바로 볼 수 있고, "
             "마우스를 올리면 뜻·사유·마지막 점검 시각·해결 방법이 설명으로 뜹니다. 그 줄을 누르면 이 탭이 열립니다.\n",
             "그 바로 아래 '서버 개념 기능:' 줄(4.8.4)은 이 PC 설정과 별개로, 체크한 저장소에 서버(관리자)가 개념 기능을 "
@@ -5543,13 +5711,20 @@ class App:
         "• 끝나면 결과에 파일별로 '완료 / 일부만 저장 / 시작 안 함'이 표시됩니다."
     )
 
-    def _new_upload_stop_event(self) -> threading.Event:
-        """업로드 시작 시 매번 새 중지 신호를 만든다(이전 작업의 늦은 중지 요청이 새 작업에 번지지 않게)."""
+    def _new_upload_stop_event(self, concept_llm_check: bool = True) -> threading.Event:
+        """업로드 시작 시 매번 새 중지 신호를 만든다(이전 작업의 늦은 중지 요청이 새 작업에 번지지 않게).
+        concept_llm_check: 4.8.5 - 파일 등록이면 True(온톨로지 사용이 켜져 있을 때만 LLM 연결 확인). 텍스트 붙여넣기 등록은
+        개념 분류 대상이 아니라 False."""
         self._registration_stop_event = threading.Event()
         self._registration_running = True
         self.stop_registration_button.config(state="normal", text=self.STOP_BUTTON_TEXT)
         self._clear_retry_state()  # 4.5.0: 새 등록(파일·텍스트)이 시작되면 [실패 파일 다시 시도] 초기화
         self._refresh_server_concept_status()  # 4.8.4: 등록 시작 때 한 번(30분 보관 값이 있으면 조회 없음)
+        if concept_llm_check:
+            try:
+                self._concept_check_llm_on_start()  # 4.8.5: 켜져 있을 때만, 작업 스레드에서 한 번(바로 돌아옴)
+            except Exception:  # noqa: BLE001 - 확인 실패가 등록 시작을 막지 않게
+                app_logger.warning("등록 시작 LLM 연결 확인을 시작하지 못함")
         return self._registration_stop_event
 
     def _reset_stop_button(self, event: threading.Event | None = None):
@@ -5835,7 +6010,8 @@ class App:
         self.unit_progress_label.config(text="")
         self._record_doc_meta_use(doc_meta)
         self._registration_start_time = time.time()
-        stop_event = self._new_upload_stop_event()  # 4.2.0: 붙여넣은 텍스트 등록도 [업로드 중지] 가능
+        # 4.2.0: 붙여넣은 텍스트 등록도 [업로드 중지] 가능. 4.8.5: 텍스트 등록은 개념 분류 대상이 아니라 LLM 확인 안 함
+        stop_event = self._new_upload_stop_event(concept_llm_check=False)
         self._tick_elapsed_time()
         threading.Thread(
             target=self.run_pasted_registration,
