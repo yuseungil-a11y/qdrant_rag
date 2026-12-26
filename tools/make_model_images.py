@@ -99,7 +99,7 @@ def img_log():
         ("글자 읽기: Tesseract - 설치됨, 한국어 데이터 있음", h.TEXT),
         ("그림 설명: Ollama (moondream) - 실행 중, 모델 설치됨", h.TEXT),
         ("[1/3] 보고서.pdf 처리 중…", h.SUB),
-        ("    이미지 추출: 보고서_p2_1.png (OCR 120자, 캡션 O, 번역 O)", h.TEXT),
+        ("    이미지 추출: 보고서_p2_1.png (OCR 120자, 캡션 성공, 번역 성공)", h.TEXT),
     ]
     y = 50
     for text, color in lines:

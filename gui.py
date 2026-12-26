@@ -91,7 +91,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.7.1"
+APP_VERSION = "4.7.2"
 
 # 4.5.0: 상단 저장소 키 상태(저장소 체크·등록 시작 때 검사)
 KEY_OK, KEY_NOT_SET, KEY_FAILED, KEY_CHECKING = "ok", "not_set", "failed", "checking"
@@ -103,6 +103,7 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.7.2", "이미지 등록 진행 로그의 '캡션 O/번역 O'를 '캡션 성공/번역 성공'으로 바꾸고, 만들어진 그림 설명을 로그에 함께 표시"),
     ("4.7.1", "개념 추출에서 생각(추론)하는 모델(qwen3.5 등)을 고르면 [시험 추출]이 형식 오류로 실패하던 문제 수정, "
               "개념 추출 구역을 설정의 별도 탭('개념 추출', 이미지 처리 모델 탭 바로 뒤)으로 분리, 메인 화면 키 상태 줄 "
               "아래에 개념 추출 사용 여부·연결 상태 줄 추가(마우스를 올리면 설명, 누르면 개념 추출 탭 열림)"),

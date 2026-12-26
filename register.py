@@ -1411,10 +1411,13 @@ def save_and_analyze_image(image_bytes: bytes, ext: str, img_out_dir: Path, base
     ocr_suffix = f"({ocr_note})" if ocr_note else ""
     status = [
         f"OCR {len(ocr_text)}자{ocr_suffix}" if ocr_text else f"OCR 없음{ocr_suffix}",
-        "캡션 O" if caption else "캡션 없음",
-        "번역 O" if caption_ko else "번역 없음" if TRANSLATE_CAPTION else "번역 꺼짐",
+        "캡션 성공" if caption else "캡션 없음",
+        "번역 성공" if caption_ko else "번역 없음" if TRANSLATE_CAPTION else "번역 꺼짐",
     ]
     print(f"    이미지 추출: {img_filename} (" + ", ".join(status) + ")")
+    if caption:
+        # 4.7.2: 만들어진 설명을 진행 로그에도 보여 준다(번역이 있으면 한글, 없으면 영문 원문)
+        print(f"      설명: {' '.join((caption_ko or caption).split())}")
 
     return {
         "page": page, "image_index": index, "image_path": str(img_path),
