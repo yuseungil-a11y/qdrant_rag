@@ -12,6 +12,7 @@ Qdrant 문서 등록 GUI (+ wiki 문서 등록 통합)
 """
 import asyncio
 import calendar
+import math
 import os
 import queue
 import re
@@ -37,6 +38,7 @@ try:
 except ImportError:
     DND_AVAILABLE = False
 
+import concept_optin  # 4.9.0: 내 개인 저장소 개념 기능 선택(표준 라이브러리만 - concept_sync는 불러오지 않음)
 import concept_status  # 4.8.4: 서버 개념 기능 상태(표준 라이브러리만 쓰는 작은 모듈 - concept_sync는 불러오지 않음)
 import connect_help
 import connection_checks
@@ -92,7 +94,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.8.5"
+APP_VERSION = "4.9.0"
 
 # 4.5.0: 상단 저장소 키 상태(저장소 체크·등록 시작 때 검사)
 KEY_OK, KEY_NOT_SET, KEY_FAILED, KEY_CHECKING = "ok", "not_set", "failed", "checking"
@@ -104,6 +106,12 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.9.0", "메인 화면 '서버 개념 기능' 줄 아래에 '내 개인 저장소에 개념 기능 사용' 체크 추가(서버 4.28.3 이상): 내 개인 "
+              "저장소에 한해 서버의 개념(온톨로지) 기능을 직접 켜고 끔. 상태는 '사용 중(내 선택)'·'사용 중(관리자 지정)'(끌 수 "
+              "없음)·'사용 중(관리자 전체 적용)'·'사용 안 함'으로 표시하고, 켜면 이후 새로 등록하는 문서부터 적용(이미 등록한 "
+              "문서는 그대로). 개인 저장소를 체크했을 때만 보이며 구버전 서버에서는 숨김. 프로그램 시작·개인 저장소 체크 때 한 "
+              "번 확인하고 체크를 바꿀 때만 서버에 보냄(바꾸지 못하면 서버 상태로 되돌리고 사유 표시). '온톨로지 사용'(이 PC의 "
+              "LLM 분류)과는 별개"),
     ("4.8.5", "설정 > 온톨로지 사용 탭에 'LLM 서버(Ollama·LM Studio 등, 이 PC 권장·사내 서버 가능)가 필요하다'는 안내 추가. "
               "온톨로지 사용을 켜 둔 경우 파일 등록을 시작할 때마다 LLM 서버 연결을 한 번 가볍게 확인(모델 목록만, 문서는 "
               "보내지 않음)하고, 연결되지 않으면 메인 화면에 노랑 경고('LLM 연결 안 됨 – 이번 등록은 개념 분류를 건너뜁니다')와 "
@@ -722,6 +730,7 @@ class App:
             wraplength=max(e.width - 8, 150)), add="+")
         self._refresh_concept_main_status()
         self._build_server_concept_bar(root)  # 4.8.4: 서버 개념 기능 상태 줄(온톨로지 사용 줄 바로 아래)
+        self._build_concept_optin_bar(root)  # 4.9.0: 내 개인 저장소 개념 기능 선택(서버 개념 기능 줄 바로 아래)
 
         # 사용자 요청: "UI 상단에 등록된 자료 총 처리 시간 표시해줘" - 등록 중엔 1초마다
         # 갱신되며 실시간으로 올라가고, 끝나면 그 시점 값에 멈춘 채로(다음 등록 시작 전까지)
@@ -2526,6 +2535,14 @@ class App:
              "없음) / 회색 – 서버 설정 필요(저장소 주소 없음 - 확인하지 않음). '온톨로지 사용'(이 PC에서 분류할지)과는 별개라 "
              "꺼 둬도 보이며, 둘 다 켜져 있어야 분류 결과가 쓰입니다. 프로그램 시작·저장소 체크 변경·등록 시작 때만 "
              "확인합니다(30분 보관)."),
+            ("내 개인 저장소에 개념 기능 사용 (4.9.0)", "'서버 개념 기능' 줄 아래 체크는 서버가 내 개인 저장소에 개념 기능을 "
+             "쓸지 내가 직접 정합니다(공용·전략기획실 저장소는 관리자가 정함). 켜면 이후 새로 등록하는 문서부터 적용되고 이미 "
+             "등록한 문서에는 적용되지 않습니다. 상태: 사용 중(내 선택) / 사용 중(관리자 지정 - 관리자가 지정해 끌 수 없음) / "
+             "사용 중(관리자 전체 적용 - 끌 수 있음) / 사용 안 함. 서버에서 개념 기능이 아직 쓰이지 않는 상태면 선택은 "
+             "저장되지만 효과가 없다고 안내합니다. '온톨로지 사용'(이 PC에서 LLM으로 분류할지)과는 별개입니다. 개인 저장소를 "
+             "체크하고 주소(키)가 있을 때만 보이며, 이 기능이 없는 구버전 서버에서는 보이지 않습니다. 프로그램 시작·개인 저장소 "
+             "체크 때 한 번 확인하고, 체크를 바꿀 때만 서버에 보냅니다. 바꾸지 못하면(요청이 너무 잦음 등) 사유를 보여 주고 "
+             "체크를 서버 상태로 되돌립니다(자동으로 다시 보내지 않음)."),
             ("업데이트", "새 버전이 있으면 위쪽 둘째 줄 오른쪽에 '▲ 새 버전 있음'이 깜박입니다. 누르면 설치됩니다. "
              "안 보이면 [도움말] > '업데이트 확인/설치'."),
             ("VS Code의 Claude에서 쓰기", "[도움말] > 'VS Code의 Claude에 RAG 저장소 연결하기'를 따라 하세요. 머리말 "
@@ -3660,7 +3677,9 @@ class App:
     def _refresh_server_concept_status(self):
         """시작·저장소 체크 변경·등록 시작 때(Tk 메인 스레드). 보관 값으로 바로 그리고, 보관 값이 없거나 만료된 저장소가
         있으면 작업 스레드 하나로 조회한 뒤 다시 그린다(조회 중에 또 부르면 끝난 뒤 한 번 더). 주소가 없는 저장소는
-        조회하지 않는다. 줄이 없으면(창 없이 만든 시험용 App) 아무것도 하지 않는다."""
+        조회하지 않는다. 줄이 없으면(창 없이 만든 시험용 App) 아무것도 하지 않는다.
+        4.9.0: 내 개인 저장소 개념 기능 선택 줄도 함께(개인 저장소를 새로 체크했을 때만 get - 등록 시작 때는 조회 없음)."""
+        self._refresh_concept_optin()
         if not isinstance(self.__dict__.get("server_concept_widgets"), dict):
             return
         status = concept_status.get_status()
@@ -3696,6 +3715,220 @@ class App:
             self._refresh_server_concept_status()
         else:
             self._render_server_concept_status()
+
+    # ------------------------------------------------------------------
+    # 4.9.0: "내 개인 저장소에 개념 기능 사용" 체크(서버 4.28.3 도구 qdrant_concept_optin, concept_optin.py).
+    # 사용자가 본인 개인 저장소에 한해 서버의 개념 기능을 켜고 끈다. '온톨로지 사용'(이 PC의 로컬 LLM 분류)과는 별개.
+    # - 개인 저장소를 체크했고 그 주소(키)가 있을 때만 보이고 호출한다(공용·전략기획실 키로는 부르지 않음).
+    # - get: 프로그램 시작·개인 저장소를 새로 체크했을 때 한 번(보관 값이 1분 안이면 다시 묻지 않음, 등록 시작 때는 묻지 않음).
+    #   set: 사용자가 체크를 바꿀 때만(진행 중엔 체크 비활성 - 중복 클릭 방지). 폴링·자동 재시도 없음. 작업 스레드에서만.
+    # - 화면 체크 상태는 항상 서버가 마지막으로 알려 준 enabled를 따른다(set 실패면 되돌림, 관리자 지정이면 켠 채 비활성).
+    # - 구버전 서버(도구 없음)·개인 저장소 키가 아님(forbidden)이면 조용히 숨기고, 연결 실패 등은 '확인 불가'.
+    # - 서버가 보낸 글자는 표시하지 않고 정해진 값만 고정 문구로 바꾼다. 키·주소·저장소 이름은 화면·로그에 없음.
+    # ------------------------------------------------------------------
+    CONCEPT_OPTIN_LABEL = "내 개인 저장소에 개념 기능 사용"
+    CONCEPT_OPTIN_GUIDE = "켜면 이후 새로 등록하는 문서부터 적용됩니다. 이미 등록한 문서에는 적용되지 않습니다."
+    CONCEPT_OPTIN_NO_FEATURE = "서버에서 개념 기능이 아직 사용되지 않는 상태라 선택해도 효과가 없습니다(선택은 저장됩니다)."
+    _CONCEPT_OPTIN_TIP = (
+        "내 개인 저장소에 개념 기능 사용: 서버(관리자 쪽)가 내 개인 저장소에 회사 개념 목록(온톨로지) 기능을 쓸지 내가 "
+        "직접 정합니다. 개인 저장소에만 적용되며 공용·전략기획실 저장소는 관리자가 정합니다.\n"
+        "온톨로지 사용(위 줄)은 이 PC에서 등록한 문서를 LLM으로 개념 분류할지이고, 이 체크와는 별개입니다.\n"
+        "켜면 이후 새로 등록하는 문서부터 적용되며 이미 등록한 문서에는 적용되지 않습니다.\n"
+        "관리자 지정: 관리자가 내 저장소에 지정해 둔 상태라 끌 수 없습니다. 관리자 전체 적용: 관리자가 개인 저장소 전체에 "
+        "켜 둔 상태로, 끌 수 있습니다.\n"
+        "확인 시점: 프로그램 시작, 개인 저장소 체크 때(변경은 체크를 바꿀 때만 서버에 보냄).")
+    _CONCEPT_OPTIN_SOURCE_TEXT = {"user": "사용 중(내 선택)", "admin_list": "사용 중(관리자 지정)",
+                                  "admin_all": "사용 중(관리자 전체 적용)"}
+    _CONCEPT_OPTIN_REASON_TEXT = {
+        "forbidden": "이 키로는 개인 저장소 개념 기능을 바꿀 수 없습니다.",
+        "invalid_args": "서버가 요청을 받아들이지 않았습니다(잘못된 요청).",
+        "error": "서버 오류로 처리하지 못했습니다. 잠시 후 다시 시도하세요.",
+    }
+
+    def _build_concept_optin_bar(self, root):
+        """서버 개념 기능 줄 바로 아래(개인 저장소 체크·주소가 있을 때만 보임). 체크박스 + 상태 글자 + 안내 줄."""
+        px, page = ui_theme.px, ui_theme.PAGE_BG
+        anchor = (self.__dict__.get("server_concept_widgets") or {}).get("bar")
+        bar = tk.Frame(root, bg=page)
+        row = tk.Frame(bar, bg=page)
+        row.pack(side="top", fill="x")
+        var = tk.BooleanVar(root, value=False)
+        check = tk.Checkbutton(row, text=self.CONCEPT_OPTIN_LABEL, variable=var, bg=page, activebackground=page,
+                               font=(KOREAN_FONT, 8), command=self._on_concept_optin_toggled)
+        check.pack(side="left")
+        status = tk.Label(row, text="", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
+        status.pack(side="left", padx=(4, 0))
+        notice = tk.Label(bar, text="", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8), anchor="w", justify="left")
+        notice.pack(side="top", fill="x")
+        tooltips = [_Tooltip(w, self._CONCEPT_OPTIN_TIP) for w in (check, status, notice)]
+        root.bind("<Configure>", lambda e: [t._hide() for t in tooltips] if e.widget is root else None, add="+")
+        bar.bind("<Configure>", lambda e: notice.config(wraplength=max(e.width - 8, 150)))
+        self.concept_optin_var = var
+        self.concept_optin_widgets = {"bar": bar, "check": check, "status": status, "notice": notice,
+                                      "tooltips": tooltips, "anchor": anchor, "padx": px(14)}
+        self._render_concept_optin()
+
+    def _concept_optin_run_state(self) -> dict:
+        state = self.__dict__.get("_concept_optin_run")
+        if state is None:
+            state = {"getting": False, "setting": False, "desired": None, "prev_selected": False}
+            self.__dict__["_concept_optin_run"] = state
+        return state
+
+    def _concept_optin_selected(self) -> bool:
+        var = self.__dict__.get("personal_store_var")
+        try:
+            return bool(var is not None and var.get())
+        except tk.TclError:
+            return False
+
+    @staticmethod
+    def _concept_optin_wait_text(seconds: int) -> str:
+        return f"{seconds}초" if seconds < 120 else f"약 {math.ceil(seconds / 60)}분({seconds}초)"
+
+    def _concept_optin_problem_text(self, problem, op) -> str:
+        what = "변경" if op == "set" else "확인"
+        if problem.kind == concept_optin.K_REJECTED:
+            if problem.reason == "rate_limited":
+                wait = self._concept_optin_wait_text(max(1, int(problem.retry_after or 1)))
+                text = f"요청이 너무 잦아 {what}하지 못했습니다. {wait} 후 다시 시도하세요."
+            else:
+                text = self._CONCEPT_OPTIN_REASON_TEXT.get(problem.reason, self._CONCEPT_OPTIN_REASON_TEXT["error"])
+        else:
+            text = f"서버에 연결하지 못해 {what}하지 못했습니다."
+        if op == "set":
+            text += " 체크를 서버의 마지막 상태로 되돌렸습니다."
+        return text
+
+    def _concept_optin_view(self) -> dict:
+        """{visible, checked, enabled(체크박스 누를 수 있는지), status, color, notice}. 보관 값만(네트워크 없음)."""
+        hidden = {"visible": False, "checked": False, "enabled": False, "status": "", "color": ui_theme.SUBTEXT,
+                  "notice": ""}
+        optin = concept_optin.get_optin()
+        if not self._concept_optin_selected() or not optin.configured():
+            return hidden
+        snap = optin.snapshot()
+        if snap["support"] in (concept_optin.K_UNSUPPORTED, "forbidden"):
+            return hidden  # 구버전 서버·개인 저장소 키가 아님 - 조용히 숨김
+        run = self._concept_optin_run_state()
+        known, problem = snap["known"], snap["problem"]
+        notices = [self.CONCEPT_OPTIN_GUIDE]
+        if run["setting"]:
+            view = {"checked": bool(run["desired"]), "enabled": False, "status": "변경 중…", "color": ui_theme.SUBTEXT}
+        elif known is None:
+            if run["getting"] or problem is None:
+                view = {"checked": False, "enabled": False, "status": "확인 중…", "color": ui_theme.SUBTEXT}
+            else:
+                view = {"checked": False, "enabled": False, "status": "확인 불가", "color": ui_theme.WARNING}
+        else:
+            if known.enabled:
+                status = self._CONCEPT_OPTIN_SOURCE_TEXT.get(known.source, "사용 중")
+                color = ui_theme.SUCCESS
+            else:
+                status, color = "사용 안 함", ui_theme.SUBTEXT
+            # 관리자 지정은 끌 수 없다(켠 채 비활성). 확인 중에는 누르지 못하게
+            can_click = not (known.enabled and known.source == "admin_list") and not run["getting"]
+            view = {"checked": known.enabled, "enabled": can_click, "status": status, "color": color}
+            if known.feature_available is False:
+                notices.append(self.CONCEPT_OPTIN_NO_FEATURE)
+        if problem is not None and not run["setting"]:
+            notices.append(self._concept_optin_problem_text(problem, snap["problem_op"]))
+        view.update(visible=True, notice=" ".join(notices))
+        return view
+
+    def _render_concept_optin(self):
+        widgets = self.__dict__.get("concept_optin_widgets")
+        if not isinstance(widgets, dict):
+            return
+        try:
+            if not widgets["bar"].winfo_exists():
+                return
+            view = self._concept_optin_view()
+            if not view["visible"]:
+                widgets["bar"].pack_forget()
+                return
+            self.concept_optin_var.set(view["checked"])
+            widgets["check"].config(state="normal" if view["enabled"] else "disabled")
+            widgets["status"].config(text=view["status"], fg=view["color"])
+            widgets["notice"].config(text=view["notice"])
+            if not widgets["bar"].winfo_manager():
+                anchor = widgets.get("anchor")
+                opts = {"side": "top", "fill": "x", "padx": widgets["padx"], "pady": (0, 0)}
+                if anchor is not None and anchor.winfo_exists() and anchor.winfo_manager():
+                    opts["after"] = anchor
+                widgets["bar"].pack(**opts)
+        except tk.TclError:
+            return
+        for tooltip in widgets["tooltips"]:
+            tooltip.set_text(self._CONCEPT_OPTIN_TIP)
+
+    def _refresh_concept_optin(self):
+        """프로그램 시작·저장소 체크 변경·등록 시작 때(_refresh_server_concept_status에서). 개인 저장소를 새로 체크했거나
+        아직 확인한 적이 없을 때만 get 한 번(작업 스레드). 그 밖에는 보관 값으로 다시 그리기만 한다."""
+        if not isinstance(self.__dict__.get("concept_optin_widgets"), dict):
+            return
+        run = self._concept_optin_run_state()
+        optin = concept_optin.get_optin()
+        try:
+            selected = self._concept_optin_selected() and optin.configured()
+            newly = selected and not run["prev_selected"]
+            run["prev_selected"] = selected
+            need = selected and not run["getting"] and not run["setting"] and optin.should_get(newly)
+        except Exception:  # noqa: BLE001 - 표시 실패가 다른 동작을 막지 않게
+            need = False
+        if need:
+            run["getting"] = True
+            try:
+                self._run_in_worker(self.root, optin.get, lambda _result: self._concept_optin_get_done())
+            except Exception:  # noqa: BLE001
+                run["getting"] = False
+        self._render_concept_optin()
+
+    def _concept_optin_get_done(self):
+        self._concept_optin_run_state()["getting"] = False
+        self._render_concept_optin()
+
+    def _on_concept_optin_toggled(self):
+        """체크박스를 눌렀을 때(Tk 메인 스레드). 서버가 마지막으로 알려 준 상태와 다를 때만 set 한 번(작업 스레드)."""
+        run = self._concept_optin_run_state()
+        optin = concept_optin.get_optin()
+        known = optin.snapshot()["known"]
+        try:
+            desired = bool(self.concept_optin_var.get())
+        except (tk.TclError, AttributeError):
+            return
+        blocked = (run["setting"] or run["getting"] or known is None or not self._concept_optin_selected()
+                   or (known.enabled and known.source == "admin_list"))
+        if blocked or desired == known.enabled:
+            self._render_concept_optin()  # 체크를 서버 상태로 되돌림
+            return
+        run["setting"], run["desired"] = True, desired
+        self._render_concept_optin()
+        try:
+            self._run_in_worker(self.root, lambda: optin.set(desired), self._concept_optin_set_done)
+        except Exception:  # noqa: BLE001 - 스레드를 못 만들거나 창이 닫힘
+            run["setting"] = False
+            self._render_concept_optin()
+
+    def _concept_optin_set_done(self, result):
+        run = self._concept_optin_run_state()
+        run["setting"], run["desired"] = False, None
+        if isinstance(result, concept_optin.OptinResult):
+            if result.kind == concept_optin.K_OK:
+                state = "사용 안 함" if not result.enabled else \
+                    self._CONCEPT_OPTIN_SOURCE_TEXT.get(result.source, "사용 중")
+                self.log(f"[안내] 내 개인 저장소 개념 기능: {state}")
+                # 서버 개념 기능 줄(4.8.4)도 보관 값을 버리고 다시 확인(개인 저장소 한 번)
+                try:
+                    concept_status.get_status().invalidate(concept_status.STORE_MINE)
+                except Exception:  # noqa: BLE001
+                    pass
+                self._render_concept_optin()
+                self._refresh_server_concept_status()
+                return
+            if result.kind != concept_optin.K_UNSUPPORTED:
+                self.log("[알림] 내 개인 저장소 개념 기능을 바꾸지 못했습니다(체크를 서버 상태로 되돌림).")
+        self._render_concept_optin()
 
     # ------------------------------------------------------------------
     # 4.8.5: 등록 시작 때 LLM 연결 확인(사용자 요청: "온톨로지 기능을 쓰려면 LLM이 설치돼 있어야 한다는 안내… LLM 연결이
@@ -4572,6 +4805,9 @@ class App:
             "적용해 두었는지(초록 사용 중 / 회색 사용 안 함 / 노랑 확인 불가 / 회색 서버 설정 필요)를 보여 줍니다. '사용 안 "
             "함'인 저장소는 분류 결과를 보내도 서버에서 쓰이지 않으니 관리자에게 적용을 요청하세요. 온톨로지 사용을 꺼 둬도 "
             "표시되며, 프로그램 시작·저장소 체크 변경·등록 시작 때만 서버에 묻습니다(30분 보관, 문서는 보내지 않음).\n",
+            "그 아래 '내 개인 저장소에 개념 기능 사용' 체크(4.9.0, 서버 4.28.3 이상)는 서버가 내 개인 저장소에 개념 기능을 "
+            "쓸지 내가 직접 정하는 것으로, 이 탭의 온톨로지 사용(이 PC의 LLM 분류)과는 별개입니다. 켜면 이후 새로 등록하는 "
+            "문서부터 적용되며, 관리자 지정 저장소는 끌 수 없습니다(체크가 켜진 채 '관리자 지정').\n",
             "상태 박스: 초록 ✓ 정상 / 주황 ! 주의(모델 없음·외부 주소 허용 필요) / 빨강 ✗ 실패(서버 꺼짐·인증 실패·"
             "쓸 수 없는 주소) / 회색 – 사용 안 함·점검 전 / 파랑 … 점검 중. 엔진·범위(이 PC/사내/외부)·모델·마지막 "
             "점검 시각·사유를 함께 보여 주며 API 키와 문서 내용은 표시하지 않습니다.\n",

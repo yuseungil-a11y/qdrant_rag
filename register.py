@@ -3033,20 +3033,51 @@ async def _call_concept_tool_async(url: str, tool: str, args: dict):
             return await session.call_tool(tool, args)
 
 
-def call_concept_tool(store: str, tool: str, args: dict, timeout: float = CONCEPT_TOOL_TIMEOUT) -> dict:
+_CONCEPT_TOOL_NOT_LISTED = object()  # 4.9.0: tools/list에 그 도구가 없음(예외 대신 값으로 - 작업 그룹이 예외를 감싸지 않게)
+_CONCEPT_LIST_MAX_PAGES = 5
+
+
+async def _call_concept_tool_listed_async(url: str, tool: str, args: dict):
+    """4.9.0: 같은 세션에서 tools/list로 그 도구가 있는지 먼저 보고, 있을 때만 부른다(구버전 서버 판단을 오류 문구에
+    의존하지 않게). 없으면 _CONCEPT_TOOL_NOT_LISTED."""
+    async with streamablehttp_client(url) as mcp_streams:
+        read, write = mcp_streams[0], mcp_streams[1]
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            cursor, found = None, False
+            for _ in range(_CONCEPT_LIST_MAX_PAGES):
+                listed = await (session.list_tools(cursor) if cursor else session.list_tools())
+                if any(getattr(t, "name", None) == tool for t in (getattr(listed, "tools", None) or ())):
+                    found = True
+                    break
+                cursor = getattr(listed, "nextCursor", None) or getattr(listed, "next_cursor", None)
+                if not cursor:
+                    break
+            if not found:
+                return _CONCEPT_TOOL_NOT_LISTED
+            return await session.call_tool(tool, args)
+
+
+def call_concept_tool(store: str, tool: str, args: dict, timeout: float = CONCEPT_TOOL_TIMEOUT,
+                      require_listed: bool = False) -> dict:
     """4.8.0: 개념 도구(qdrant_concept_vocabulary / qdrant_concept_tag)를 store("mine"/"shared"/"proposal")의 저장소
     키 URL로 부르고 응답 dict를 돌려준다. 작업 스레드(이벤트 루프가 없는 스레드)에서만 부른다. 실패는 ConceptToolError.
-    "Unknown tool"(4.27.x 이하 게이트웨이)은 kind="unknown_tool"."""
+    "Unknown tool"(4.27.x 이하 게이트웨이)은 kind="unknown_tool".
+    4.9.0: require_listed=True면 tools/list에 도구가 없을 때도 kind="unknown_tool"(qdrant_concept_optin)."""
     url = globals().get(CONCEPT_STORE_URLS.get(store, ""), "") or ""
     if _is_placeholder_url(url):
         raise ConceptToolError("not_configured")
     try:
-        result = asyncio.run(asyncio.wait_for(_call_concept_tool_async(url, tool, args), timeout))
+        coro = _call_concept_tool_listed_async(url, tool, args) if require_listed else \
+            _call_concept_tool_async(url, tool, args)
+        result = asyncio.run(asyncio.wait_for(coro, timeout))
     except (asyncio.TimeoutError, TimeoutError) as e:
         raise ConceptToolError("timeout") from e
     except Exception as e:  # noqa: BLE001 - 연결 실패(ExceptionGroup 포함)
         text = describe_exception(e)
         raise ConceptToolError("unknown_tool" if "Unknown tool" in text else "network", text) from e
+    if result is _CONCEPT_TOOL_NOT_LISTED:
+        raise ConceptToolError("unknown_tool")
     if _is_tool_error(result):
         message = "\n".join(block.text for block in result.content if hasattr(block, "text")) or str(result)
         raise ConceptToolError("unknown_tool" if "Unknown tool" in message else "tool_error", message)

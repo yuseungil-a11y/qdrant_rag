@@ -437,7 +437,7 @@ class NoticeAndHelpTests(_GuiBase):
     def test_help_texts_mention_llm_requirement(self):
         source = Path(gui.__file__).read_text(encoding="utf-8")
         self.assertGreaterEqual(source.count("LLM 서버 필요"), 2)  # 사용 방법·연결 방법 두 곳
-        self.assertIn("4.8.5", gui.VERSION_HISTORY[0][0])
+        self.assertIn("4.8.5", [v for v, _s in gui.VERSION_HISTORY])
 
 
 if __name__ == "__main__":

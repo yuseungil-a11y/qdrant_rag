@@ -172,6 +172,18 @@ class ServerConceptStatus:
     def needs_fetch(self, store: str) -> bool:
         return self.configured(store) and self._fresh(store) is None
 
+    def invalidate(self, store: str) -> None:
+        """4.9.0: 보관 값을 버린다(네트워크 없음) - 개인 저장소 개념 기능 선택(qdrant_concept_optin set)이 성공해 서버
+        상태가 바뀌었을 때. 관리자(이미 불린 concept_sync)의 어휘 캐시도 함께 버려 다음 갱신 때 한 번 다시 묻는다."""
+        with self._lock:
+            self._items.pop(store, None)
+        try:
+            manager = self._manager()
+            if manager is not None:
+                manager.cache.invalidate(store)
+        except Exception:  # noqa: BLE001
+            pass
+
     # -- 조회(작업 스레드에서만) --
     def get(self, store: str) -> str:
         if store not in STORES:
