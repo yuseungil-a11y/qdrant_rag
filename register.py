@@ -1393,6 +1393,66 @@ def _pdf_image_ratios(page, images: list) -> dict[int, float | None]:
         return {img[0]: None for img in images}
 
 
+# 4.7.2: 진행 로그(화면 목록)에 그림 설명 전체를 보여 줄 때의 규칙. 목록은 한 줄씩이고 줄바꿈·가로 스크롤이 없어
+# 긴 줄은 오른쪽이 잘리므로, 일정 화면 폭(한글은 2칸)으로 나눠 여러 줄로 찍는다.
+CAPTION_LOG_WIDTH = 76  # 한 줄 최대 화면 칸 수(들여쓰기·머리말 포함)
+CAPTION_LOG_MAX_CHARS = 2000  # 비정상적으로 긴 설명만 이 글자 수에서 '…'로 줄인다(보통 길이는 자르지 않음)
+_CAPTION_LOG_CONT = "        | "  # 이어지는 줄 머리. 진행 상황 해석(transfer_status)이 줄 앞부분을 문구로 오인하지 않게 한다
+
+
+def _display_width(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+
+
+def _wrap_display(text: str, width: int) -> list[str]:
+    """공백 기준으로 화면 폭 width 칸 안에 들어가게 나눈다. 한 단어가 폭보다 길면 글자 단위로 나눈다."""
+    out: list[str] = []
+    cur, cur_w = "", 0
+    for word in text.split(" "):
+        w = _display_width(word)
+        if cur and cur_w + 1 + w <= width:
+            cur, cur_w = cur + " " + word, cur_w + 1 + w
+            continue
+        if cur:
+            out.append(cur)
+            cur, cur_w = "", 0
+        while w > width:  # 긴 단어(URL 등): 글자 단위로 자른다
+            piece, piece_w = "", 0
+            for ch in word:
+                cw = _display_width(ch)
+                if piece and piece_w + cw > width:
+                    break
+                piece, piece_w = piece + ch, piece_w + cw
+            out.append(piece)
+            word = word[len(piece):]
+            w = _display_width(word)
+        cur, cur_w = word, w
+    if cur:
+        out.append(cur)
+    return out
+
+
+def caption_log_lines(caption: str, caption_ko: str = "") -> list[str]:
+    """그림 설명을 진행 로그용 줄 목록으로 만든다(4.7.2). 영문 원문은 `설명(원문):`, 번역이 있으면 `설명(한글):`로
+    전부 보여 준다. 공백·줄바꿈은 한 칸으로 정리하고, 키 가림은 줄을 나누기 전에 한다(나뉜 조각에서 놓치지 않게)."""
+    lines: list[str] = []
+    for label, text in (("설명(원문)", caption), ("설명(한글)", caption_ko)):
+        text = " ".join(mask_secrets(text).split())
+        if not text:
+            continue
+        if len(text) > CAPTION_LOG_MAX_CHARS:
+            text = text[:CAPTION_LOG_MAX_CHARS].rstrip() + "…"
+        head = f"      {label}: "
+        first_w = CAPTION_LOG_WIDTH - _display_width(head)
+        rest_w = CAPTION_LOG_WIDTH - _display_width(_CAPTION_LOG_CONT)
+        first = _wrap_display(text, first_w)[0]
+        lines.append(head + first)
+        remain = text[len(first):].lstrip(" ")
+        if remain:
+            lines.extend(_CAPTION_LOG_CONT + part for part in _wrap_display(remain, rest_w))
+    return lines
+
+
 def save_and_analyze_image(image_bytes: bytes, ext: str, img_out_dir: Path, base_name: str,
                             page: int | None, index: int) -> dict:
     """이미지 바이트를 파일로 저장하고 OCR+캡션까지 처리해서 register_images용 meta dict 생성."""
@@ -1415,9 +1475,10 @@ def save_and_analyze_image(image_bytes: bytes, ext: str, img_out_dir: Path, base
         "번역 성공" if caption_ko else "번역 없음" if TRANSLATE_CAPTION else "번역 꺼짐",
     ]
     print(f"    이미지 추출: {img_filename} (" + ", ".join(status) + ")")
-    if caption:
-        # 4.7.2: 만들어진 설명을 진행 로그에도 보여 준다(번역이 있으면 한글, 없으면 영문 원문)
-        print(f"      설명: {' '.join((caption_ko or caption).split())}")
+    # 4.7.2: 만들어진 설명 전체(영문 원문 + 한글 번역)를 진행 로그에 보여 준다. print(화면 목록)로만 내고
+    # logging(app.log)에는 넣지 않는다.
+    for line in caption_log_lines(caption, caption_ko):
+        print(line)
 
     return {
         "page": page, "image_index": index, "image_path": str(img_path),

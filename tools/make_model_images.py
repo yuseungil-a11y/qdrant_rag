@@ -92,14 +92,18 @@ def img_settings():
 
 
 def img_log():
-    img, d = h.new_canvas(230)
-    h.window(d, (10, 10, h.WIDTH - 10, 210), "진행 상태 / 오류")
+    img, d = h.new_canvas(334)
+    h.window(d, (10, 10, h.WIDTH - 10, 314), "진행 상태 / 오류")
     lines = [
         ("적용 메타: …", h.SUB),
         ("글자 읽기: Tesseract - 설치됨, 한국어 데이터 있음", h.TEXT),
         ("그림 설명: Ollama (moondream) - 실행 중, 모델 설치됨", h.TEXT),
         ("[1/3] 보고서.pdf 처리 중…", h.SUB),
         ("    이미지 추출: 보고서_p2_1.png (OCR 120자, 캡션 성공, 번역 성공)", h.TEXT),
+        ("      설명(원문): A bar chart showing quarterly revenue from 2021 to", h.TEXT),
+        ("        | 2024 with a steady upward trend.", h.TEXT),
+        ("      설명(한글): 2021년부터 2024년까지 분기별 매출을 보여 주는 막대", h.TEXT),
+        ("        | 그래프로, 꾸준한 상승 추세를 보입니다.", h.TEXT),
     ]
     y = 50
     for text, color in lines:
