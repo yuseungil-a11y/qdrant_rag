@@ -37,6 +37,7 @@ try:
 except ImportError:
     DND_AVAILABLE = False
 
+import concept_status  # 4.8.4: 서버 개념 기능 상태(표준 라이브러리만 쓰는 작은 모듈 - concept_sync는 불러오지 않음)
 import connect_help
 import connection_checks
 import mcp_config_helper
@@ -91,7 +92,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.8.3"
+APP_VERSION = "4.8.4"
 
 # 4.5.0: 상단 저장소 키 상태(저장소 체크·등록 시작 때 검사)
 KEY_OK, KEY_NOT_SET, KEY_FAILED, KEY_CHECKING = "ok", "not_set", "failed", "checking"
@@ -103,6 +104,9 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.8.4", "메인 화면 '온톨로지 사용' 줄 아래에 '서버 개념 기능' 줄 추가: 체크한 저장소마다 서버에 개념(온톨로지) 기능이 "
+              "적용돼 있는지 '사용 중'(초록)·'사용 안 함'(회색, 관리자 적용 요청 안내)·'확인 불가'(노랑)로 표시. 온톨로지 사용을 "
+              "꺼 둬도 보이며, 프로그램 시작·저장소 체크 변경·등록 시작 때만 확인(30분 보관, 주소가 없는 저장소는 '서버 설정 필요')"),
     ("4.8.3", "XML 형식(HWPML)으로 저장된 .hwp 파일을 읽지 못하던 문제 수정"),
     ("4.8.2", "파일을 읽지 못한 오류(내려받지 않은 클라우드 파일 등)를 '서버 주소 404'로 잘못 안내하던 문제 수정"),
     ("4.8.1", "같은 말이 끝없이 반복되는 그림 설명·번역은 버리고, 한 문서 안의 똑같은 그림은 한 번만 등록"),
@@ -704,6 +708,7 @@ class App:
                   add="+")
         concept_bar.bind("<Configure>", lambda e: self.concept_main_label.config(wraplength=max(e.width - 8, 150)))
         self._refresh_concept_main_status()
+        self._build_server_concept_bar(root)  # 4.8.4: 서버 개념 기능 상태 줄(온톨로지 사용 줄 바로 아래)
 
         # 사용자 요청: "UI 상단에 등록된 자료 총 처리 시간 표시해줘" - 등록 중엔 1초마다
         # 갱신되며 실시간으로 올라가고, 끝나면 그 시점 값에 멈춘 채로(다음 등록 시작 전까지)
@@ -1167,6 +1172,8 @@ class App:
         threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
         self.root.after(300, self._check_wiki_main_status)  # 4.3.0: 위키 연결 상태(시작할 때 한 번)
         self._concept_startup_check()  # 4.7.0: 온톨로지 사용을 켠 경우에만 10초 뒤 점검(꺼져 있으면 아무것도 안 함)
+        # 4.8.4: 서버 개념 기능 상태(읽기 전용 - 온톨로지 사용 설정과 무관, 주소가 있는 저장소만 백그라운드로 한 번)
+        self._refresh_server_concept_status()
         update_failure = self_update.cleanup_stale_update_files()
         # 4.0.0: 설치 프로그램 방식 업데이트의 결과 판정(마커)과 _update 정리, 설치 상태 안내.
         # 시작 시 안내창들은 한 콜백에서 순서대로 띄운다(겹쳐 뜨지 않게).
@@ -1635,16 +1642,20 @@ class App:
         """저장소 체크박스를 눌렀을 때(메인 스레드). 켤 때만 검사한다."""
         var = self._store_var(label)
         if not var.get():
+            self._refresh_server_concept_status()  # 4.8.4: 저장소 선택이 바뀜
             return
         state, short = self._key_state(label)
         if state == KEY_NOT_SET:
             var.set(False)
+            self._refresh_server_concept_status()
             self.log(f"[알림] {label} 저장소 키가 미설정이라 체크를 해제했습니다.")
             messagebox.showwarning("저장소 키 확인 필요",
                                    self._store_key_message([(label, self._key_state_text(state, short))], True),
                                    parent=self.root)
-        elif state == KEY_FAILED:
+            return
+        if state == KEY_FAILED:
             self._recheck_store_keys([label], lambda: self._after_store_recheck(label))
+        self._refresh_server_concept_status()
 
     def _after_store_recheck(self, label: str):
         var = self._store_var(label)
@@ -1652,6 +1663,7 @@ class App:
         if state in (KEY_OK, KEY_CHECKING) or not var.get():
             return  # 다시 확인해 보니 정상이거나, 그사이 사용자가 체크를 끔
         var.set(False)
+        self._refresh_server_concept_status()  # 4.8.4: 저장소 선택이 바뀜
         self.log(f"[알림] {label} 저장소 키 확인 실패로 체크를 해제했습니다.")
         messagebox.showwarning("저장소 키 확인 필요",
                                self._store_key_message([(label, self._key_state_text(state, short))], True),
@@ -1723,6 +1735,7 @@ class App:
         if uncheck:
             for lb in labels:
                 self._store_var(lb).set(False)
+            self._refresh_server_concept_status()  # 4.8.4: 저장소 선택이 바뀜
         self.log(f"[알림] 저장소 키를 쓸 수 없어 등록을 시작하지 않았습니다: {', '.join(labels)}"
                  + (" (체크 해제)" if uncheck else ""))
         messagebox.showwarning("저장소 키 확인 필요", self._store_key_message(problems, uncheck), parent=self.root)
@@ -2488,6 +2501,12 @@ class App:
              "엔진·범위·모델을 색과 기호로 바로 보여 줍니다. 마우스를 올리면 그 상태의 뜻·사유·마지막 점검 시각·해결 "
              "방법이 설명으로 뜨고, 누르면(또는 Tab으로 옮겨 Enter) 설정 > '온톨로지 사용' 탭이 열립니다. 꺼져 있으면 점검·LLM "
              "호출을 하지 않고 저장된 설정만 읽어 표시합니다."),
+            ("서버 개념 기능 줄 (4.8.4)", "'온톨로지 사용' 줄 바로 아래 '서버 개념 기능:' 줄은 체크한 저장소마다 서버(관리자)가 "
+             "그 저장소에 개념(온톨로지) 기능을 적용해 두었는지 보여 줍니다: 초록 ✓ 사용 중 / 회색 – 사용 안 함(분류 결과를 "
+             "보내도 쓰이지 않으니 관리자에게 적용 요청) / 노랑 ? 확인 불가(구버전 서버·연결 안 됨 - 등록·분류에는 영향 "
+             "없음) / 회색 – 서버 설정 필요(저장소 주소 없음 - 확인하지 않음). '온톨로지 사용'(이 PC에서 분류할지)과는 별개라 "
+             "꺼 둬도 보이며, 둘 다 켜져 있어야 분류 결과가 쓰입니다. 프로그램 시작·저장소 체크 변경·등록 시작 때만 "
+             "확인합니다(30분 보관)."),
             ("업데이트", "새 버전이 있으면 위쪽 둘째 줄 오른쪽에 '▲ 새 버전 있음'이 깜박입니다. 누르면 설치됩니다. "
              "안 보이면 [도움말] > '업데이트 확인/설치'."),
             ("VS Code의 Claude에서 쓰기", "[도움말] > 'VS Code의 Claude에 RAG 저장소 연결하기'를 따라 하세요. 머리말 "
@@ -3372,6 +3391,7 @@ class App:
         return state
 
     _CONCEPT_MAIN_OFF_TIP = ("사용 안 함 - 온톨로지 사용은 기본 꺼짐입니다. 꺼져 있으면 점검·LLM 호출·서버 요청을 하지 않습니다.\n"
+                             "(아래 '서버 개념 기능' 줄은 서버에 적용 여부만 묻는 별개의 표시입니다.)\n"
                              "켜려면: 설정 > 온톨로지 사용 탭에서 [저장] → [시험 추출] 통과 → [켜기] (이 줄을 누르면 열림)")
     _CONCEPT_MAIN_MEANINGS = {  # 툴팁 첫 줄: 상태가 무슨 뜻인지
         vision_models.STATUS_OK: "정상 - LLM 서버와 모델을 확인했습니다. 등록이 끝난 문서를 개념 분류할 수 있는 상태입니다.",
@@ -3487,6 +3507,174 @@ class App:
         if tooltip is not None:
             tooltip.set_text(tip)  # 떠 있는 설명 창도 갱신(QA L-4)
 
+    # ------------------------------------------------------------------
+    # 4.8.4: 메인 화면 "서버 개념 기능" 줄 - 체크한 저장소마다 서버(게이트웨이)에 개념(온톨로지) 기능이 적용돼 있는지.
+    # 판단은 concept_status(qdrant_concept_vocabulary 응답의 enabled, 30분 보관 - 켜서 concept_sync가 있으면 그 캐시를
+    # 함께 씀). '온톨로지 사용'(이 PC의 로컬 분류) 설정과 무관한 읽기 전용 조회라 꺼져 있어도 표시하되, 주소(키)가 없는
+    # 저장소는 조회하지 않고 '서버 설정 필요'. 조회는 시작·저장소 체크 변경·등록 시작 때만 작업 스레드 하나로(폴링 없음).
+    # 줄·툴팁에는 상태만 쓴다(키·주소·개념 이름·파일 이름 없음). 확인 불가여도 등록·분류 동작은 바꾸지 않는다.
+    # ------------------------------------------------------------------
+    _SERVER_CONCEPT_STYLE = {  # 상태 -> (기호, 색)
+        concept_status.S_ON: ("✓", ui_theme.SUCCESS),
+        concept_status.S_OFF: ("–", ui_theme.SUBTEXT),
+        concept_status.S_UNKNOWN: ("?", ui_theme.WARNING),
+        concept_status.S_NOT_CONFIGURED: ("–", ui_theme.SUBTEXT),
+        concept_status.S_CHECKING: ("…", ui_theme.SUBTEXT),
+    }
+    SERVER_CONCEPT_OFF_NOTICE = ("이 저장소에는 서버에서 개념 기능이 적용되지 않아 분류 결과를 보내도 사용되지 않습니다. "
+                                 "관리자에게 적용을 요청하세요.")
+    _SERVER_CONCEPT_TIP = (
+        "서버 개념 기능: 저장소(서버)에 회사 개념 목록(온톨로지)이 적용돼 있는지입니다. 관리자가 서버에서 저장소별로 "
+        "적용합니다.\n"
+        "온톨로지 사용(위 줄): 이 PC에서 등록한 문서를 LLM으로 개념 분류할지입니다(설정 > 온톨로지 사용 탭, 기본 꺼짐).\n"
+        "두 가지가 모두 켜져 있어야 분류 결과가 서버에서 쓰입니다. 이 줄은 서버 상태를 읽기만 하며 등록·분류 동작은 "
+        "바꾸지 않습니다.\n"
+        "확인 시점: 프로그램 시작, 저장소 체크 변경, 등록 시작 때(결과는 30분 보관, 확인하지 못한 경우는 5분 뒤 다시 확인).")
+    _SERVER_CONCEPT_MEANINGS = {
+        concept_status.S_ON: "서버에서 이 저장소에 개념 기능이 적용돼 있습니다.",
+        concept_status.S_OFF: SERVER_CONCEPT_OFF_NOTICE,
+        concept_status.S_UNKNOWN: "서버가 이 기능이 없는 구버전이거나 연결하지 못했습니다. 등록·분류 동작에는 영향이 없습니다.",
+        concept_status.S_NOT_CONFIGURED: "이 저장소의 주소(키)가 설정되지 않아 확인하지 않았습니다. [설정...] > Qdrant 저장소에서 "
+                                         "입력하세요.",
+        concept_status.S_CHECKING: "서버에 확인하고 있습니다(문서는 보내지 않음).",
+    }
+    _SERVER_CONCEPT_STORE_VARS = (("personal_store_var", concept_status.STORE_MINE),
+                                  ("shared_store_var", concept_status.STORE_SHARED),
+                                  ("proposal_store_var", concept_status.STORE_PROPOSAL))
+
+    def _build_server_concept_bar(self, root):
+        """온톨로지 사용 줄 바로 아래 한 줄(+ '사용 안 함'일 때만 보이는 안내 한 줄). 저장소마다 색이 달라야 해서
+        저장소별 글자 칸을 두고, 설명은 기존 _Tooltip(테두리 없는 작은 창, focus·grab 없음)으로 보인다."""
+        px, page = ui_theme.px, ui_theme.PAGE_BG
+        bar = tk.Frame(root, bg=page)
+        bar.pack(side="top", fill="x", padx=px(14), pady=(px(1), 0))
+        row = tk.Frame(bar, bg=page)
+        row.pack(side="top", fill="x")
+        prefix = tk.Label(row, text="서버 개념 기능:", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
+        prefix.pack(side="left")
+        idle = tk.Label(row, text="– 등록할 저장소를 고르면 표시", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
+        stores = {store: tk.Label(row, text="", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
+                  for store in concept_status.STORES}
+        notice = tk.Label(bar, text="", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8), anchor="w", justify="left")
+        tooltips = [_Tooltip(w, self._SERVER_CONCEPT_TIP) for w in (prefix, idle, notice, *stores.values())]
+        root.bind("<Configure>", lambda e: [t._hide() for t in tooltips] if e.widget is root else None, add="+")
+        bar.bind("<Configure>", lambda e: notice.config(wraplength=max(e.width - 8, 150)))
+        self.server_concept_widgets = {"bar": bar, "prefix": prefix, "idle": idle, "stores": stores,
+                                       "notice": notice, "tooltips": tooltips}
+        self._render_server_concept_status()
+
+    def _server_concept_run_state(self) -> dict:
+        state = self.__dict__.get("_server_concept_run")
+        if state is None:
+            state = {"running": False, "rerun": False}
+            self.__dict__["_server_concept_run"] = state
+        return state
+
+    def _server_concept_stores(self) -> list[str]:
+        """체크한 저장소의 store 값(개인 저장소는 "mine"). 체크박스가 아직 없으면 빈 목록."""
+        out = []
+        for attr, store in self._SERVER_CONCEPT_STORE_VARS:
+            var = self.__dict__.get(attr)
+            try:
+                if var is not None and var.get():
+                    out.append(store)
+            except tk.TclError:
+                pass
+        return out
+
+    def _server_concept_view(self) -> tuple[list[tuple[str, str, str]], str, str]:
+        """([(store, 줄 글자, 색)], 안내 줄, 툴팁). 보관 값만 읽는다(네트워크 없음)."""
+        status = concept_status.get_status()
+        running = self._server_concept_run_state()["running"]
+        items, off, details = [], [], []
+        for store in self._server_concept_stores():
+            state = status.peek(store)
+            if running and state != concept_status.S_NOT_CONFIGURED and status.needs_fetch(store):
+                state = concept_status.S_CHECKING  # 이 저장소를 지금 조회하는 중
+            elif state is None:
+                # 조회 전(곧 시작)이거나, 호출 한도로 이번에는 조회하지 않았음
+                state = concept_status.S_CHECKING if running else concept_status.S_UNKNOWN
+            symbol, color = self._SERVER_CONCEPT_STYLE.get(state, ("?", ui_theme.WARNING))
+            label = concept_status.STORE_LABELS[store]
+            text = concept_status.STATE_TEXT.get(state, concept_status.STATE_TEXT[concept_status.S_UNKNOWN])
+            items.append((store, f"{symbol} {text}({label})", color))
+            details.append(f"• {label} 저장소: {text} - {self._SERVER_CONCEPT_MEANINGS.get(state, '')}")
+            if state == concept_status.S_OFF:
+                off.append(label)
+        notice = ""
+        if off:
+            notice = self.SERVER_CONCEPT_OFF_NOTICE if len(items) == 1 else \
+                f"{'·'.join(off)} 저장소: {self.SERVER_CONCEPT_OFF_NOTICE}"
+        tip = self._SERVER_CONCEPT_TIP + ("\n\n" + "\n".join(details) if details else "")
+        return items, notice, tip
+
+    def _render_server_concept_status(self):
+        """서버 개념 기능 줄 다시 그리기(Tk 메인 스레드, 네트워크 없음). 줄이 없거나 창이 닫혔으면 아무것도 안 함."""
+        widgets = self.__dict__.get("server_concept_widgets")
+        if not isinstance(widgets, dict):
+            return
+        try:
+            if not widgets["bar"].winfo_exists():
+                return
+            items, notice, tip = self._server_concept_view()
+            for label in widgets["stores"].values():
+                label.pack_forget()
+            widgets["idle"].pack_forget()
+            if not items:
+                widgets["idle"].pack(side="left", padx=(4, 0))
+            for store, text, color in items:
+                widgets["stores"][store].config(text=text, fg=color)
+                widgets["stores"][store].pack(side="left", padx=(4, 0))
+            widgets["notice"].config(text=notice)
+            if notice:
+                widgets["notice"].pack(side="top", fill="x")
+            else:
+                widgets["notice"].pack_forget()
+        except tk.TclError:
+            return
+        for tooltip in widgets["tooltips"]:
+            tooltip.set_text(tip)
+
+    def _refresh_server_concept_status(self):
+        """시작·저장소 체크 변경·등록 시작 때(Tk 메인 스레드). 보관 값으로 바로 그리고, 보관 값이 없거나 만료된 저장소가
+        있으면 작업 스레드 하나로 조회한 뒤 다시 그린다(조회 중에 또 부르면 끝난 뒤 한 번 더). 주소가 없는 저장소는
+        조회하지 않는다. 줄이 없으면(창 없이 만든 시험용 App) 아무것도 하지 않는다."""
+        if not isinstance(self.__dict__.get("server_concept_widgets"), dict):
+            return
+        status = concept_status.get_status()
+        try:
+            pending = [s for s in self._server_concept_stores() if status.needs_fetch(s)]
+        except Exception:  # noqa: BLE001 - 표시 실패가 다른 동작을 막지 않게
+            pending = []
+        run = self._server_concept_run_state()
+        if pending:
+            if run["running"]:
+                run["rerun"] = True
+            else:
+                self._start_server_concept_worker(pending)
+        self._render_server_concept_status()
+
+    def _start_server_concept_worker(self, stores: list[str]):
+        """작업 스레드 하나에서 조회하고, 끝나면 Tk 메인 스레드에서 다시 그린다(기존 _run_in_worker - 작업 스레드는 Tk를
+        건드리지 않음). 예외는 결과로만 넘어오고 무시한다(상태는 '확인 불가'로 남음 - 로그 없음)."""
+        run = self._server_concept_run_state()
+        run["running"], run["rerun"] = True, False
+        status = concept_status.get_status()
+        try:
+            self._run_in_worker(self.root, lambda: status.refresh(stores),
+                                lambda _result: self._server_concept_worker_done())
+        except Exception:  # noqa: BLE001 - 스레드를 못 만들거나 창이 닫힘
+            run["running"] = False
+
+    def _server_concept_worker_done(self):
+        run = self._server_concept_run_state()
+        run["running"] = False
+        if run["rerun"]:
+            run["rerun"] = False
+            self._refresh_server_concept_status()
+        else:
+            self._render_server_concept_status()
+
     def _concept_startup_check(self):
         """4.7.0: 온톨로지 사용을 켠 경우에만 시작 10초 뒤 백그라운드로 점검한다. 꺼져 있으면 아무것도 하지 않는다
         (타이머·스레드·네트워크·개념 모듈 import 없음)."""
@@ -3521,8 +3709,9 @@ class App:
 
     def _refresh_concept_box_if_open(self):
         """4.7.0 QA L5: 열려 있는 설정 화면의 온톨로지 사용 상태 박스를 갱신한다. 창이 없거나 닫혔으면 아무것도 안 함.
-        4.7.1: 메인 화면 온톨로지 사용 줄도 함께 갱신한다."""
+        4.7.1: 메인 화면 온톨로지 사용 줄도 함께 갱신한다. 4.8.4: 서버 개념 기능 줄도 보관 값으로 다시 그린다(네트워크 없음)."""
         self._refresh_concept_main_status()
+        self._render_server_concept_status()
         widgets = self.__dict__.get("concept_widgets")
         refresh = widgets.get("refresh") if isinstance(widgets, dict) else None
         if refresh is None:
@@ -4199,7 +4388,7 @@ class App:
         put("온톨로지 사용 (4.7.0, 4.8.0에서 '개념 추출'에서 이름 변경, 기본 사용 안 함)\n", "h2")
         put("[설정...] > '온톨로지 사용' 탭('이미지 처리 모델' 탭 바로 오른쪽, 4.7.1부터 별도 탭)은 등록이 끝난 문서 조각을 "
             "LLM이 읽고 회사 개념 목록 안에서 골라 표시하는 기능입니다. 기본은 '사용 안 함'이며, 켜지 않으면 점검·LLM "
-            "호출·서버 요청을 전혀 하지 않아 지금과 똑같이 동작합니다.\n")
+            "호출·서버 요청을 전혀 하지 않아 지금과 똑같이 동작합니다(메인 화면 '서버 개념 기능' 상태 확인은 별개, 아래 참고).\n")
         put("켜면 문서 조각의 본문(글자 내용)이 설정한 LLM 서버로 전송됩니다. 기본 주소는 이 PC(Ollama, "
             "http://localhost:11434)입니다. 외부(인터넷·이름 주소)는 '외부 주소로 문서 내용 전송 허용'을 켠 경우에만 "
             "https로 씁니다. 링크 로컬·클라우드 메타데이터(169.254.x.x 등)·0.0.0.0·멀티캐스트 주소는 쓸 수 없습니다.\n",
@@ -4211,6 +4400,10 @@ class App:
             "필요 없음). 켜 둔 경우 시작 10초 뒤 자동으로 한 번 점검합니다.\n",
             "메인 화면 키 상태 줄 아래 '온톨로지 사용:' 줄에서 사용 여부와 연결 상태(색·기호·엔진·모델)를 바로 볼 수 있고, "
             "마우스를 올리면 뜻·사유·마지막 점검 시각·해결 방법이 설명으로 뜹니다. 그 줄을 누르면 이 탭이 열립니다.\n",
+            "그 바로 아래 '서버 개념 기능:' 줄(4.8.4)은 이 PC 설정과 별개로, 체크한 저장소에 서버(관리자)가 개념 기능을 "
+            "적용해 두었는지(초록 사용 중 / 회색 사용 안 함 / 노랑 확인 불가 / 회색 서버 설정 필요)를 보여 줍니다. '사용 안 "
+            "함'인 저장소는 분류 결과를 보내도 서버에서 쓰이지 않으니 관리자에게 적용을 요청하세요. 온톨로지 사용을 꺼 둬도 "
+            "표시되며, 프로그램 시작·저장소 체크 변경·등록 시작 때만 서버에 묻습니다(30분 보관, 문서는 보내지 않음).\n",
             "상태 박스: 초록 ✓ 정상 / 주황 ! 주의(모델 없음·외부 주소 허용 필요) / 빨강 ✗ 실패(서버 꺼짐·인증 실패·"
             "쓸 수 없는 주소) / 회색 – 사용 안 함·점검 전 / 파랑 … 점검 중. 엔진·범위(이 PC/사내/외부)·모델·마지막 "
             "점검 시각·사유를 함께 보여 주며 API 키와 문서 내용은 표시하지 않습니다.\n",
@@ -5356,6 +5549,7 @@ class App:
         self._registration_running = True
         self.stop_registration_button.config(state="normal", text=self.STOP_BUTTON_TEXT)
         self._clear_retry_state()  # 4.5.0: 새 등록(파일·텍스트)이 시작되면 [실패 파일 다시 시도] 초기화
+        self._refresh_server_concept_status()  # 4.8.4: 등록 시작 때 한 번(30분 보관 값이 있으면 조회 없음)
         return self._registration_stop_event
 
     def _reset_stop_button(self, event: threading.Event | None = None):

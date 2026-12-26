@@ -253,6 +253,16 @@ class VocabCache:
         with self._lock:
             self._items.pop(store, None)
 
+    def put(self, info: VocabInfo) -> None:
+        """4.8.4: 밖(concept_status - 메인 화면 서버 개념 기능 상태 조회)에서 받은 결과를 넣는다. 이미 있는 값보다
+        오래된 것이면 무시한다(분류용 조회 결과를 덮지 않게)."""
+        if not isinstance(info, VocabInfo) or info.store not in STORES:
+            return
+        with self._lock:
+            current = self._items.get(info.store)
+            if current is None or current.fetched_at <= info.fetched_at:
+                self._items[info.store] = info
+
     def get(self, store: str) -> VocabInfo:
         now = self._now()
         with self._lock:
