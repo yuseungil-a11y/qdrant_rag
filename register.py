@@ -1158,12 +1158,25 @@ def ocr_image(img_path: Path) -> str:
     return ocr_image_detail(img_path)[0]
 
 
+# 4~200자 덩어리가 연달아 5번 이상 되풀이되면 모델이 같은 말에 갇힌 것으로 본다(4.8.1)
+_REPEAT_LOOP = re.compile(r"(.{4,200}?)\1{4,}", re.DOTALL)
+
+
+def is_repetitive_text(text: str) -> bool:
+    """같은 말을 끝없이 반복한 글인지("가장받은 경우는 가장받은 경우는 …"). 기호만 되풀이되는 것(구분선 등)은 제외."""
+    return any(re.search(r"\w", m.group(1)) for m in _REPEAT_LOOP.finditer(text or ""))
+
+
 def caption_image(img_path: Path) -> str:
     """설정된 프로그램(기본 Ollama)의 비전 모델로 이미지의 의미를 설명하는 캡션을 생성."""
     settings = image_model_settings(vision_models.ROLE_CAPTION)
     _raise_if_stopped()
     try:
-        return _describe_with_model(settings, img_path, CAPTION_PROMPT)
+        caption = _describe_with_model(settings, img_path, CAPTION_PROMPT)
+        if is_repetitive_text(caption):
+            print(f"    [캡션 생성 실패] {img_path.name}: 같은 말이 반복되는 설명이라 버림")
+            return ""
+        return caption
     except vision_models.ModelServerError as e:
         if e.kind == vision_models.ERR_CONNECT:
             # 프로그램이 꺼져 있음 - 조용히 건너뜀(시작할 때 상태를 이미 알렸고, 파일마다 반복 출력 방지)
@@ -1190,9 +1203,13 @@ def translate_to_korean(text: str) -> str:
     settings = image_model_settings(vision_models.ROLE_CAPTION)
     _raise_if_stopped()
     try:
-        return vision_models.generate_text(
+        translated = vision_models.generate_text(
             settings, TRANSLATE_PROMPT_TEMPLATE.format(text=text),
             model=TRANSLATE_MODEL if settings.provider == "ollama" else None)
+        if is_repetitive_text(translated):
+            print("    [캡션 번역 실패] 같은 말이 반복되는 번역이라 버림(영문 설명은 그대로 저장)")
+            return ""
+        return translated
     except vision_models.ModelServerError as e:
         if e.kind == vision_models.ERR_CONNECT:
             return ""
@@ -1290,6 +1307,31 @@ class _ImageSizeFilter:
         self.skipped = 0
         self.unknown = 0
         self.blank = 0
+        self.duplicate = 0
+        self._seen: set[bytes] = set()  # 이 파일에서 이미 처리하기로 한 그림의 지문(4.8.1)
+
+    def first_time(self, data: bytes) -> bool:
+        """이 파일에서 처음 나온 그림이면 기록하고 True, 같은 그림이면 세고 False."""
+        key = hashlib.sha256(data).digest()
+        if key in self._seen:
+            self.duplicate += 1
+            return False
+        self._seen.add(key)
+        return True
+
+    def take(self, candidates: list, limit: int) -> tuple[list, bool]:
+        """candidates [(넓이, 바이트, 확장자)](큰 순)에서 이미 처리한 그림을 빼고 limit개까지 고른다.
+        반환 (고른 것, 한도 때문에 남은 것이 있는지). 한도에 밀린 그림은 기록하지 않아 다음 쪽에서 고를 수 있다."""
+        selected, left_over = [], False
+        for item in candidates:
+            if len(selected) >= limit:
+                if hashlib.sha256(item[1]).digest() not in self._seen:
+                    left_over = True
+                else:
+                    self.duplicate += 1
+            elif self.first_time(item[1]):
+                selected.append(item)
+        return selected, left_over
 
     @property
     def enabled(self) -> bool:
@@ -1316,6 +1358,8 @@ class _ImageSizeFilter:
         return prepared
 
     def report(self, file_name: str):
+        if self.duplicate:
+            print(f"    {file_name}: 같은 그림 {self.duplicate}개는 한 번만 등록")
         if self.blank:
             print(f"    {file_name}: 내용 없는 그림(단색·그림자) {self.blank}개 건너뜀")
         if self.skipped:
@@ -1531,7 +1575,7 @@ def process_pdf(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
                 print(f"    [이미지 추출 실패] p{page_num}: {e}")
                 continue
             prepared = size_filter.prepare(data, ext)
-            if prepared is None:
+            if prepared is None or not size_filter.first_time(prepared[0]):
                 continue
             img_idx += 1
             meta = save_and_analyze_image(
@@ -1645,8 +1689,8 @@ def process_pptx(path: Path, progress_callback=None, display_name: str | None = 
                 continue
             candidates.append((w * h, *prepared))
         candidates.sort(key=lambda c: c[0], reverse=True)
-        top_images = candidates[:MAX_IMAGES_PER_PAGE]
-        if len(candidates) > MAX_IMAGES_PER_PAGE:
+        top_images, left_over = size_filter.take(candidates, MAX_IMAGES_PER_PAGE)
+        if left_over:
             _mark_file("unstored_content", "슬라이드당 그림 수 제한으로 처리하지 않은 그림")
 
         for idx, (_, blob, ext) in enumerate(top_images, start=1):
@@ -1767,8 +1811,8 @@ def process_xlsx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
                     continue
                 candidates.append((w * h, *prepared))
             candidates.sort(key=lambda c: c[0], reverse=True)
-            top_images = candidates[:MAX_IMAGES_PER_PAGE]
-            if len(candidates) > MAX_IMAGES_PER_PAGE:
+            top_images, left_over = size_filter.take(candidates, MAX_IMAGES_PER_PAGE)
+            if left_over:
                 _mark_file("unstored_content", "시트당 그림 수 제한으로 처리하지 않은 그림")
 
             for idx, (_, data, ext) in enumerate(top_images, start=1):
@@ -2157,8 +2201,8 @@ def process_hwpx(path: Path, progress_callback=None) -> tuple[str, list[dict]]:
             candidates.append((w * h, *prepared))
 
     candidates.sort(key=lambda c: c[0], reverse=True)
-    selected = candidates[:MAX_IMAGES_NO_PAGE]
-    if len(candidates) > MAX_IMAGES_NO_PAGE:
+    selected, left_over = size_filter.take(candidates, MAX_IMAGES_NO_PAGE)
+    if left_over:
         _mark_file("unstored_content", "그림 수 제한으로 처리하지 않은 그림")
     for idx, (_, data, ext) in enumerate(selected, start=1):
         meta = save_and_analyze_image(data, ext, img_out_dir, path.stem, None, idx)
