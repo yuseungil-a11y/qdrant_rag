@@ -1,4 +1,4 @@
-"""4.8.4 - 메인 화면 '서버 개념 기능' 줄(concept_status.py + gui).
+"""4.8.4 - 메인 화면 '서버 개념 기능(온톨로지)' 줄(concept_status.py + gui).
 
 - enabled true/false/구버전("Unknown tool")/호출 실패/api 불일치 -> 사용 중/사용 안 함/확인 불가, 주소 없음 -> 호출 없이 '서버 설정 필요'
 - 캐시 재사용(30분, 실패 5분), concept_sync 관리자 캐시 공유(조회 수가 늘지 않음), 호출 한도에 걸리면 조회 안 함
@@ -299,7 +299,9 @@ class _BarBase(unittest.TestCase):
         app.personal_store_var = tk.BooleanVar(self.root, value=personal)
         app.shared_store_var = tk.BooleanVar(self.root, value=shared)
         app.proposal_store_var = tk.BooleanVar(self.root, value=proposal)
-        app._build_server_concept_bar(self.root)
+        flow = ui_theme.FlowFrame(self.root)
+        flow.pack(fill="x")
+        app._build_server_concept_bar(flow)
         self.root.update_idletasks()
         self.app = app
         return app
@@ -331,9 +333,9 @@ class BarTests(_BarBase):
         self.assertEqual(items["mine"], ("✓ 사용 중(개인)", ui_theme.SUCCESS))
         self.assertEqual(items["shared"], ("– 사용 안 함(공용)", ui_theme.SUBTEXT))
         self.assertEqual(items["proposal"], ("? 확인 불가(전략기획실)", ui_theme.WARNING))
-        self.assertEqual(notice, "공용 저장소: " + gui.App.SERVER_CONCEPT_OFF_NOTICE)
-        self.assertIn("관리자에게 적용을 요청하세요", notice)
-        self.assertEqual(app.server_concept_widgets["prefix"].cget("text"), "서버 개념 기능:")
+        self.assertEqual(notice, "공용: " + gui.App.SERVER_CONCEPT_OFF_SHORT)
+        self.assertIn(gui.App.SERVER_CONCEPT_OFF_NOTICE, app.server_concept_widgets["tooltips"][0].text)  # 전체 설명은 툴팁
+        self.assertEqual(app.server_concept_widgets["prefix"].cget("text"), "서버 개념 기능(온톨로지):")
         # 저장소 하나만이면 안내 문구 그대로
         app.shared_store_var.set(True)
         app.personal_store_var.set(False)
@@ -341,7 +343,7 @@ class BarTests(_BarBase):
         app._render_server_concept_status()
         items, notice = self.visible()
         self.assertEqual(list(items), ["shared"])
-        self.assertEqual(notice, gui.App.SERVER_CONCEPT_OFF_NOTICE)
+        self.assertEqual(notice, gui.App.SERVER_CONCEPT_OFF_SHORT)
         # 사용 중만이면 안내 줄 숨김
         app.shared_store_var.set(False)
         app.personal_store_var.set(True)
@@ -356,7 +358,7 @@ class BarTests(_BarBase):
             app._refresh_server_concept_status()
             self.wait_worker()
         tip = app.server_concept_widgets["tooltips"][0].text
-        for word in ("서버 개념 기능", "온톨로지 사용", "이 PC", "두 가지가 모두", "30분"):
+        for word in ("서버 개념 기능(온톨로지)", "온톨로지 사용", "이 PC", "두 가지가 모두", "30분"):
             self.assertIn(word, tip)
         all_text = "\n".join(_texts(app.server_concept_widgets["bar"])) + tip + "\n".join(app.logs)
         for secret in (FAKE_URL_KEY, "key=", "gw.test.invalid", CONCEPT_NAME):
@@ -489,10 +491,9 @@ class FullAppStartupTests(_GuiBase):
         w = app.server_concept_widgets
         stores = {s: lb.cget("text") for s, lb in w["stores"].items() if lb.winfo_manager()}
         self.assertEqual(stores, {"mine": "– 서버 설정 필요(개인)"})
-        # 온톨로지 사용 줄 바로 다음에 pack됨
-        packed = app.root.pack_slaves()
-        concept_bar = app.concept_main_label.master
-        self.assertEqual(packed.index(w["bar"]), packed.index(concept_bar) + 1)
+        # 온톨로지 사용 바로 다음에 놓임
+        shown = app.status_flow.visible_widgets()
+        self.assertEqual(shown.index(w["bar"]), shown.index(app.concept_main_label) + 1)
         self.assertEqual(app.concept_main_label.cget("text"), "온톨로지 사용: – 사용 안 함")
 
 

@@ -153,14 +153,14 @@ class OptinModuleTests(unittest.TestCase):
         self.assertEqual(server.calls, [])
 
     def test_unsupported_detection(self):
-        for exc in (register.ConceptToolError("unknown_tool"),
-                    register.ConceptToolError("tool_error", "UNKNOWN TOOL: qdrant_concept_optin"),
+        optin = make_optin(FakeOptinServer(get_resp=register.ConceptToolError("unknown_tool")))
+        self.assertEqual(optin.get().kind, co.K_UNSUPPORTED)
+        self.assertEqual(optin.snapshot()["support"], co.K_UNSUPPORTED)
+        # 4.10.0(L-1): 종류가 unknown_tool이 아니면 본문에 무슨 글자가 있어도 '미지원'이 아니라 '확인 불가'
+        for exc in (register.ConceptToolError("tool_error", "UNKNOWN TOOL: qdrant_concept_optin"),
                     register.ConceptToolError("network", "Tool Not Found"),
-                    RuntimeError("unknown tool qdrant_concept_optin")):
-            optin = make_optin(FakeOptinServer(get_resp=exc))
-            self.assertEqual(optin.get().kind, co.K_UNSUPPORTED, exc)
-            self.assertEqual(optin.snapshot()["support"], co.K_UNSUPPORTED)
-        for exc in (register.ConceptToolError("network", "connection refused"), register.ConceptToolError("timeout"),
+                    RuntimeError("unknown tool qdrant_concept_optin"), RuntimeError("404 not found"),
+                    register.ConceptToolError("network", "connection refused"), register.ConceptToolError("timeout"),
                     register.ConceptToolError("bad_response"), OSError("x"), RuntimeError("boom")):
             optin = make_optin(FakeOptinServer(get_resp=exc))
             self.assertEqual(optin.get().kind, co.K_UNKNOWN, exc)
@@ -358,8 +358,10 @@ class _OptinBarBase(unittest.TestCase):
         app.personal_store_var = tk.BooleanVar(self.root, value=personal)
         app.shared_store_var = tk.BooleanVar(self.root, value=shared)
         app.proposal_store_var = tk.BooleanVar(self.root, value=False)
-        app._build_server_concept_bar(self.root)
-        app._build_concept_optin_bar(self.root)
+        self.flow = ui_theme.FlowFrame(self.root)
+        self.flow.pack(fill="x")
+        app._build_server_concept_bar(self.flow)
+        app._build_concept_optin_bar(self.flow)
         self.root.update_idletasks()
         self.app = app
         return app
@@ -401,12 +403,12 @@ class OptinBarTests(_OptinBarBase):
                 v = self.view()
                 self.assertTrue(v["visible"])
                 self.assertEqual((v["status"], v["checked"], v["state"]), (text, checked, state))
-                self.assertIn(gui.App.CONCEPT_OPTIN_GUIDE, v["notice"])
+                self.assertEqual(v["notice"], "")
+                self.assertEqual(app.concept_optin_widgets["guide"].cget("text"), gui.App.CONCEPT_OPTIN_GUIDE)
                 self.assertEqual(app.concept_optin_widgets["check"].cget("text"), "내 개인 저장소에 개념 기능 사용")
                 self.assertEqual(server.actions(), ["get"])
                 self.assertEqual(v["color"], ui_theme.SUCCESS if checked else ui_theme.SUBTEXT)
-                app.concept_optin_widgets["bar"].destroy()
-                app.server_concept_widgets["bar"].destroy()
+                self.flow.destroy()
 
     def test_feature_unavailable_notice(self):
         self.make_app(make_optin(FakeOptinServer(get_resp=ok(True, "user", False))))
@@ -414,15 +416,17 @@ class OptinBarTests(_OptinBarBase):
         self.assertIn("효과가 없습니다", self.view()["notice"])
 
     def test_unsupported_hidden_silently(self):
-        for exc in (register.ConceptToolError("unknown_tool"), register.ConceptToolError("tool_error", "not found")):
-            with self.subTest(exc=exc):
-                server = FakeOptinServer(get_resp=exc)
-                app = self.make_app(make_optin(server))
-                self.start()
-                self.assertFalse(self.view()["visible"])
-                self.assertEqual(app.logs, [])
-                app.concept_optin_widgets["bar"].destroy()
-                app.server_concept_widgets["bar"].destroy()
+        server = FakeOptinServer(get_resp=register.ConceptToolError("unknown_tool"))
+        app = self.make_app(make_optin(server))
+        self.start()
+        self.assertFalse(self.view()["visible"])
+        self.assertEqual(app.logs, [])
+
+    def test_not_found_text_is_not_treated_as_old_server(self):  # 4.10.0 L-1
+        server = FakeOptinServer(get_resp=register.ConceptToolError("tool_error", "collection not found"))
+        self.make_app(make_optin(server))
+        self.start()
+        self.assertEqual((self.view()["visible"], self.view()["status"]), (True, "확인 불가"))
 
     def test_network_error_shows_unknown(self):
         server = FakeOptinServer(get_resp=register.ConceptToolError("network", f"refused {FAKE_URL}"))
@@ -446,7 +450,7 @@ class OptinBarTests(_OptinBarBase):
         v = self.view()
         self.assertEqual((v["checked"], v["status"], v["state"]), (True, "사용 중(내 선택)", "normal"))
         self.assertEqual(server.calls[-1][2], {"action": "set", "enabled": True})
-        self.assertEqual(self.status_server.call_count, 2)  # 서버 개념 기능 줄의 개인 저장소를 다시 확인
+        self.assertEqual(self.status_server.call_count, 2)  # 서버 개념 기능(온톨로지) 줄의 개인 저장소를 다시 확인
         self.assertEqual(app.logs, ["[안내] 내 개인 저장소 개념 기능: 사용 중(내 선택)"])
         # 끄기
         self.click()
@@ -468,8 +472,9 @@ class OptinBarTests(_OptinBarBase):
         self.assertEqual(server.actions(), ["get", "set"])
 
     def test_rate_limited_min_one_second_and_no_retry(self):
+        clock = Clock()
         server = FakeOptinServer(get_resp=ok(False, "none"), set_resp=fail("rate_limited", 0))
-        self.make_app(make_optin(server))
+        self.make_app(make_optin(server, clock=clock))
         self.start()
         self.click()
         self.wait()
@@ -483,11 +488,44 @@ class OptinBarTests(_OptinBarBase):
             self.root.update()
             time.sleep(0.02)
         self.assertEqual(server.actions(), ["get", "set"])
+        # 4.10.0(L-2): 기다리는 동안 비활성 - 눌러도 보내지 않고, 시간이 지나면 타이머가 풀어 준다
+        self.assertEqual(self.view()["state"], "disabled")
+        self.click()
+        self.app.concept_optin_var.set(True)
+        self.app._on_concept_optin_toggled()
+        self.assertFalse(self.view()["checked"])
+        self.assertEqual(server.actions(), ["get", "set"])
+        clock.t += 1
+        end = time.monotonic() + 3
+        while time.monotonic() < end and self.view()["state"] == "disabled":
+            self.root.update()
+            time.sleep(0.02)
+        self.assertEqual(self.view()["state"], "normal")
         # 하루 한도(3600초)
         server.set_resp = fail("rate_limited", 3600)
         self.click()
         self.wait()
         self.assertIn("약 60분(3600초) 후 다시 시도하세요", self.view()["notice"])
+        clock.t += 3599
+        self.app._render_concept_optin()
+        self.assertEqual(self.view()["state"], "disabled")
+        clock.t += 1
+        self.app._render_concept_optin()
+        self.assertEqual(self.view()["state"], "normal")
+        self.assertEqual(server.actions(), ["get", "set", "set"])
+
+    def test_rate_limited_get_not_repeated_until_wait_ends(self):  # 4.10.0 L-2
+        clock, fp = Clock(), {"v": "aaaaaaaaaaaa"}
+        optin = make_optin(FakeOptinServer(get_resp=fail("rate_limited", 300)), clock=clock, fp=fp)
+        optin.get()
+        clock.t += co.RECHECK_SECONDS + 1
+        self.assertEqual(optin.wait_seconds(), 239)
+        self.assertFalse(optin.should_get(True))
+        clock.t += 239
+        self.assertTrue(optin.should_get(True))
+        optin.get()
+        fp["v"] = "bbbbbbbbbbbb"  # 키를 바꾸면 옛 키의 대기는 버림
+        self.assertEqual(optin.wait_seconds(), 0)
 
     def test_other_set_failures_revert(self):
         cases = {"forbidden": "바꿀 수 없습니다", "error": "서버 오류", "invalid_args": "잘못된 요청"}
@@ -502,8 +540,7 @@ class OptinBarTests(_OptinBarBase):
                 self.assertEqual((v["checked"], v["status"]), (True, "사용 중(관리자 전체 적용)"))
                 self.assertIn(word, v["notice"])
                 self.assertTrue(v["visible"])
-                app.concept_optin_widgets["bar"].destroy()
-                app.server_concept_widgets["bar"].destroy()
+                self.flow.destroy()
         # 연결 실패도 되돌림
         server = FakeOptinServer(get_resp=ok(False, "none"), set_resp=register.ConceptToolError("timeout"))
         self.make_app(make_optin(server))
@@ -520,7 +557,7 @@ class OptinBarTests(_OptinBarBase):
         self.assertFalse(self.view()["visible"])
         self.assertEqual(server.calls, [])
         server2 = FakeOptinServer()
-        self.app.concept_optin_widgets["bar"].destroy()
+        self.flow.destroy()
         self.make_app(make_optin(server2, configured=False))
         self.start()
         self.assertFalse(self.view()["visible"])
@@ -672,8 +709,7 @@ class OptinBarTests(_OptinBarBase):
 
 class HelpAndVersionTests(unittest.TestCase):
     def test_version_and_docs(self):
-        self.assertEqual(gui.APP_VERSION, "4.9.0")
-        self.assertEqual(gui.VERSION_HISTORY[0][0], "4.9.0")
+        self.assertIn("4.9.0", [v for v, _s in gui.VERSION_HISTORY])
         source = Path(gui.__file__).read_text(encoding="utf-8")
         self.assertIn("내 개인 저장소에 개념 기능 사용 (4.9.0)", source)  # 프로그램 사용 방법
         self.assertIn("내 개인 저장소에 개념 기능 사용' 체크(4.9.0", source)  # 이미지 처리 모델 연결 방법(온톨로지 사용 절)

@@ -231,6 +231,95 @@ class RoundedCard(tk.Canvas):
         return self.create_polygon(points, smooth=True, tags="card", **kw)
 
 
+class FlowFrame(tk.Frame):
+    """4.10.0: 위젯을 왼쪽부터 가로로 놓고, 폭이 모자라면 다음 줄로 넘기는 틀(상단 상태 줄용).
+
+    pack/grid에는 줄바꿈이 없어 place로 놓고 틀의 높이를 직접 정한다. 줄 나눔은 각 위젯이 요청하는 크기로 계산하므로 화면
+    배율·글꼴이 달라도 겹치지 않는다. wrap=True인 라벨은 한 줄보다 길면 틀 폭에 맞춰 글자를 줄바꿈한다. 위젯이 보이는지는
+    show()/hide()로 바꾼다(순서는 add() 순서 그대로). 글자가 빈 라벨은 자리를 차지하지 않는다."""
+
+    FALLBACK_WIDTH = 600  # 아직 화면에 놓이지 않아 폭을 모를 때
+
+    def __init__(self, parent, gap_x: int = 12, gap_y: int = 1, **kw):
+        super().__init__(parent, **kw)
+        self._gap_x, self._gap_y = gap_x, gap_y
+        self._items: list[tuple[tk.Widget, bool]] = []
+        self._hidden: set[tk.Widget] = set()
+        self._placed: dict[tk.Widget, tuple[int, int]] = {}
+        self._height = 0
+        self._job = None
+        self.bind("<Configure>", self._schedule)
+
+    def add(self, widget, wrap: bool = False, visible: bool = True):
+        self._items.append((widget, wrap))
+        # 글자가 바뀌어 요청 크기가 달라지면 place가 위젯 크기를 바꾸고 <Configure>가 온다 - 그때 다시 나눈다
+        widget.bind("<Configure>", self._schedule, add="+")
+        self._hidden.add(widget)
+        if visible:
+            self.show(widget)
+
+    def show(self, widget):
+        if widget in self._hidden:
+            self._hidden.discard(widget)
+            widget.place(x=0, y=0)
+            self._placed[widget] = (0, 0)
+        self._schedule()
+
+    def hide(self, widget):
+        if widget not in self._hidden:
+            self._hidden.add(widget)
+            self._placed.pop(widget, None)
+            widget.place_forget()
+        self._schedule()
+
+    def visible_widgets(self) -> list:
+        return [w for w, _wrap in self._items if w not in self._hidden]
+
+    def _schedule(self, _event=None):
+        if self._job is None:
+            self._job = self.after_idle(self._layout)
+
+    def destroy(self):
+        if self._job is not None:
+            self.after_cancel(self._job)
+        self._job = "closed"  # 없어지는 동안 온 <Configure>가 다시 예약하지 않게
+        super().destroy()
+
+    def _layout(self):
+        self._job = None
+        width = self.winfo_width()
+        if width <= 1:
+            width = self.FALLBACK_WIDTH
+        rows, row, x = [], [], 0
+        for widget, wrap in self._items:
+            if widget in self._hidden:
+                continue
+            if wrap and int(str(widget.cget("wraplength"))) != max(width - 8, 50):
+                widget.config(wraplength=max(width - 8, 50))
+            empty = isinstance(widget, tk.Label) and not widget.cget("text")
+            w, h = (0, 0) if empty else (widget.winfo_reqwidth(), widget.winfo_reqheight())
+            if row and x + w > width:
+                rows.append(row)
+                row, x = [], 0
+            row.append((widget, x, h))
+            x += w + self._gap_x if w else 0
+        if row:
+            rows.append(row)
+        y = 0
+        for row in rows:
+            row_h = max(h for _w, _x, h in row)
+            for widget, wx, h in row:
+                pos = (wx, y + (row_h - h) // 2)
+                if self._placed.get(widget) != pos:
+                    self._placed[widget] = pos
+                    widget.place(x=pos[0], y=pos[1])
+            y += row_h + self._gap_y
+        height = max(y - self._gap_y, 1)
+        if height != self._height:
+            self._height = height
+            self.configure(height=height)
+
+
 class GradientHeader(tk.Canvas):
     """파랑 -> 보라 그라데이션 머리말. 제목/부제는 캔버스 글자, 단추는 add_button()으로 오른쪽부터 붙인다."""
 

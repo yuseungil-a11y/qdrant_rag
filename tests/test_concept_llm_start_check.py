@@ -125,7 +125,7 @@ class _Base(unittest.TestCase):
         app.concept_main_label = tk.Label(bar, text="")
         app.concept_main_label.pack(side="left")
         app.concept_llm_warn_label = tk.Label(self.root, text="", fg=ui_theme.WARNING)
-        self.after_bar = tk.Frame(self.root)  # 다음 줄(서버 개념 기능 줄 자리)
+        self.after_bar = tk.Frame(self.root)  # 다음 줄(서버 개념 기능(온톨로지) 줄 자리)
         self.after_bar.pack(side="top", fill="x")
         app.stop_registration_button = mock.Mock()
         app._clear_retry_state = mock.Mock()
@@ -430,9 +430,8 @@ class NoticeAndHelpTests(_GuiBase):
     def test_main_warning_hidden_at_startup_and_order_kept(self):
         app = self.make_app()
         self.assertFalse(app.concept_llm_warn_label.winfo_manager())
-        packed = app.root.pack_slaves()
-        self.assertEqual(packed.index(app.server_concept_widgets["bar"]),
-                         packed.index(app.concept_main_label.master) + 1)
+        shown = app.status_flow.visible_widgets()
+        self.assertEqual(shown.index(app.server_concept_widgets["bar"]), shown.index(app.concept_main_label) + 1)
 
     def test_help_texts_mention_llm_requirement(self):
         source = Path(gui.__file__).read_text(encoding="utf-8")

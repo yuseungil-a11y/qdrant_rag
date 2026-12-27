@@ -39,13 +39,15 @@ except ImportError:
     DND_AVAILABLE = False
 
 import concept_optin  # 4.9.0: 내 개인 저장소 개념 기능 선택(표준 라이브러리만 - concept_sync는 불러오지 않음)
-import concept_status  # 4.8.4: 서버 개념 기능 상태(표준 라이브러리만 쓰는 작은 모듈 - concept_sync는 불러오지 않음)
+import concept_status  # 4.8.4: 서버 개념 기능(온톨로지) 상태(표준 라이브러리만 쓰는 작은 모듈 - concept_sync는 불러오지 않음)
 import connect_help
 import connection_checks
+import ingest_status  # 4.10.0: 등록 진행 상태(표준 라이브러리만)
 import mcp_config_helper
 import register
 import self_update
 import my_storage
+import search_quality  # 4.10.0: 검색 품질 점검
 import source_trash
 import transfer_status
 import ui_theme
@@ -94,7 +96,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.9.0"
+APP_VERSION = "4.10.0"
 
 # 4.5.0: 상단 저장소 키 상태(저장소 체크·등록 시작 때 검사)
 KEY_OK, KEY_NOT_SET, KEY_FAILED, KEY_CHECKING = "ok", "not_set", "failed", "checking"
@@ -106,7 +108,12 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
-    ("4.9.0", "메인 화면 '서버 개념 기능' 줄 아래에 '내 개인 저장소에 개념 기능 사용' 체크 추가(서버 4.28.3 이상): 내 개인 "
+    ("4.10.0", "메인 화면 위쪽 상태 줄(키 상태·온톨로지 사용·서버 개념 기능(온톨로지)·개인 저장소 개념 기능 선택·처리 시간)을 가로로 "
+               "모아 파일을 끌어다 놓는 영역이 더 위에 보이게 함(창이 좁으면 줄바꿈). 등록 중 진행 화면에 서버에 실제로 반영된 수"
+               "(서버 반영·개념 연결·분류 거절, 같은 키를 쓰는 모든 PC의 최근 24시간 합계)를 표시(서버 4.28.4 이상, 구버전이면 숨김). "
+               "'검색 품질 점검' 카드 추가: 등록한 문서 제목이나 내가 만든 질문으로 검색해 정답 문서가 몇 번째로 나오는지 재고 "
+               "숫자만 CSV로 내보냄. 요청이 너무 잦아 서버가 쉬라고 한 동안에는 개인 저장소 개념 기능 체크를 누를 수 없게 함"),
+    ("4.9.0", "메인 화면 '서버 개념 기능(온톨로지)' 줄 아래에 '내 개인 저장소에 개념 기능 사용' 체크 추가(서버 4.28.3 이상): 내 개인 "
               "저장소에 한해 서버의 개념(온톨로지) 기능을 직접 켜고 끔. 상태는 '사용 중(내 선택)'·'사용 중(관리자 지정)'(끌 수 "
               "없음)·'사용 중(관리자 전체 적용)'·'사용 안 함'으로 표시하고, 켜면 이후 새로 등록하는 문서부터 적용(이미 등록한 "
               "문서는 그대로). 개인 저장소를 체크했을 때만 보이며 구버전 서버에서는 숨김. 프로그램 시작·개인 저장소 체크 때 한 "
@@ -117,7 +124,7 @@ VERSION_HISTORY = [
               "보내지 않음)하고, 연결되지 않으면 메인 화면에 노랑 경고('LLM 연결 안 됨 – 이번 등록은 개념 분류를 건너뜁니다')와 "
               "진행 로그 한 줄을 표시한 뒤 그 등록의 개념 분류만 건너뜀. 등록은 그대로 하고 설정은 자동으로 끄지 않으며, "
               "연결이 회복되면 다음 등록 시작 때 경고가 사라짐"),
-    ("4.8.4", "메인 화면 '온톨로지 사용' 줄 아래에 '서버 개념 기능' 줄 추가: 체크한 저장소마다 서버에 개념(온톨로지) 기능이 "
+    ("4.8.4", "메인 화면 '온톨로지 사용' 줄 아래에 '서버 개념 기능(온톨로지)' 줄 추가: 체크한 저장소마다 서버에 개념(온톨로지) 기능이 "
               "적용돼 있는지 '사용 중'(초록)·'사용 안 함'(회색, 관리자 적용 요청 안내)·'확인 불가'(노랑)로 표시. 온톨로지 사용을 "
               "꺼 둬도 보이며, 프로그램 시작·저장소 체크 변경·등록 시작 때만 확인(30분 보관, 주소가 없는 저장소는 '서버 설정 필요')"),
     ("4.8.3", "XML 형식(HWPML)으로 저장된 .hwp 파일을 읽지 못하던 문제 수정"),
@@ -131,7 +138,7 @@ VERSION_HISTORY = [
     ("4.7.1", "개념 추출에서 생각(추론)하는 모델(qwen3.5 등)을 고르면 [시험 추출]이 형식 오류로 실패하던 문제 수정, "
               "개념 추출 구역을 설정의 별도 탭('개념 추출', 이미지 처리 모델 탭 바로 뒤)으로 분리, 메인 화면 키 상태 줄 "
               "아래에 개념 추출 사용 여부·연결 상태 줄 추가(마우스를 올리면 설명, 누르면 개념 추출 탭 열림)"),
-    ("4.7.0", "설정 > 이미지 처리 모델 탭에 '개념 추출' 구역 추가(기본 사용 안 함 - 켜지 않으면 점검·LLM 호출·서버 요청을 전혀 하지 않음): 이 PC의 LLM(기본 Ollama) 연결 상태를 색과 글자로 보여 주는 상태 박스, [점검]·[시험 추출], 문서 본문이 LLM으로 전송된다는 경고와 외부 주소 전송 허용(기본 꺼짐). 서버 개념 기능 배포 전이라 켜도 실제 분류는 하지 않고 '건너뜀'으로만 기록"),
+    ("4.7.0", "설정 > 이미지 처리 모델 탭에 '개념 추출' 구역 추가(기본 사용 안 함 - 켜지 않으면 점검·LLM 호출·서버 요청을 전혀 하지 않음): 이 PC의 LLM(기본 Ollama) 연결 상태를 색과 글자로 보여 주는 상태 박스, [점검]·[시험 추출], 문서 본문이 LLM으로 전송된다는 경고와 외부 주소 전송 허용(기본 꺼짐). 서버 개념 기능(온톨로지) 배포 전이라 켜도 실제 분류는 하지 않고 '건너뜀'으로만 기록"),
     ("4.6.0", "머리말 아래에 \"AI(Claude) 연결 방법은 [도움말]을 참고하세요\" 안내 줄과 [VS Code 연결 방법]·[Claude 데스크톱 연결]·[매뉴얼] 링크 추가, 도움말에 'Claude 데스크톱에 RAG 저장소 연결하기' 안내 추가"),
     ("4.5.1", "문서 속 그림을 꺼낼 때 투명도를 적용(PDF 그림자가 검은 그림으로 저장되던 문제 수정), 색이 거의 한 가지뿐인 그림과 빈 단색 상자는 건너뛰고 진행 로그에 개수 표시"),
     ("4.5.0", "새 Claude 데스크톱 앱(설정 위치 %LOCALAPPDATA%\\Claude-Data)에 MCP 연동·위키 계정 설정이 반영되지 않던 문제 수정(저장한 파일 위치와 Claude 완전 종료 후 재실행 안내 표시), 파일등록 카드에 \"등록 후 원본 삭제(휴지통으로 이동)\" 체크 추가(시작 전 확인, 휴지통으로만 옮기고 영구 삭제는 하지 않음, 옮기는 것은 등록에 성공한 일반 텍스트·마크다운·그림/개체 없는 .docx·글자만 있는 .pdf와 빈 파일뿐이고 그 밖의 형식·실패·일부만 저장된 파일은 원본을 남김, 중지·오류·전부 실패 시 하나도 옮기지 않음), 진행 화면에 [실패 파일 다시 시도] 추가(실패·중지로 시작 안 한 파일만 같은 저장소·메타정보로 다시 등록), 키가 미설정·실패인 저장소를 체크하거나 그 상태로 등록을 시작하면 알리고 체크 해제, .ppt/.doc 변환 실패가 '등록 완료(0청크)'로 보이던 문제 수정, .docx의 표·글상자·머리글·바닥글·각주·메모 글자도 등록, ANSI(CP949)·UTF-16 텍스트·HTML의 한글이 빠지던 문제 수정"),
@@ -674,27 +681,40 @@ class App:
         ai_help_bar.bind("<Configure>", lambda e: self.ai_help_label.config(wraplength=max(
             e.width - sum(w.winfo_reqwidth() + px(10) for w in self.ai_help_links.values()) - 4, 150)))
 
-        # 창을 스크롤해도 항상 보이도록 최상단에 고정하는 버전/키 상태 표시줄
-        version_bar = tk.Frame(root, bg=PAGE)
-        version_bar.pack(side="top", fill="x", padx=px(14), pady=(px(6), 0))
-        tk.Label(version_bar, text=f"v{APP_VERSION}", fg="#8a94a6", bg=PAGE, font=(KOREAN_FONT, 8)).pack(side="right")
+        # 창을 스크롤해도 항상 보이도록 최상단에 고정하는 상태 표시 영역.
+        # 4.10.0(사용자 요청): 한 줄에 하나씩 쌓여 파일 끌어다 놓기 영역이 아래로 밀려나던 상태 줄들(업데이트 알림·키 상태·
+        # 온톨로지 사용·서버 개념 기능(온톨로지)·개인 저장소 선택·처리 시간·버전)을 한 틀에 가로로 놓고, 창이 좁으면 다음 줄로
+        # 넘긴다(ui_theme.FlowFrame). 새 상태 표시는 줄을 새로 만들지 말고 여기에 add()한다.
+        flow = ui_theme.FlowFrame(root, gap_x=px(12), gap_y=px(1), bg=PAGE)
+        flow.pack(side="top", fill="x", padx=px(14), pady=(px(4), px(4)))
+        self.status_flow = flow
+
+        # 명시적 사용자 요청: "업데이트 확인 버튼을 메인UI에 표기하고 실행할때 자동으로
+        # 버전체크해서 버전이 다르면 애니메이션으로 표기해줘" - Windows exe로 실행 중일 때만 의미 있음.
+        # 4.0.2(사용자 보고): 다른 문구가 길어도 가려지지 않게 맨 앞에 둔다(평소엔 글자가 없어 자리를 차지하지 않음).
+        self.app_update_label = tk.Label(flow, text="", font=(KOREAN_FONT, 9, "bold"), cursor="hand2", bg=PAGE)
+        flow.add(self.app_update_label, wrap=True)
+        self.app_update_label.bind("<Button-1>", lambda e: self._on_click_app_update_label())
+        self._app_update_blinking = False
+        self._app_update_blink_idx = 0
+        self._app_update_manifest_entry = None
 
         # 명시적 사용자 요청("인증되지 않은 키로 접속할 때 ... 프로그램/GUI 시작 시 한 번",
         # "개인키, 공용키 구분해서 메시지 알려줘") - 개인/공용 저장소 키를 각각 별도로 표시.
         # 초기 텍스트는 "확인 중..."이고, _check_key_status_on_startup()이 백그라운드
         # 스레드에서 register.check_key_status()를 호출해 실제 결과로 갱신한다.
         self.personal_key_status_label = tk.Label(
-            version_bar, text="개인키: 확인 중...", fg="#888888", bg=PAGE, font=(KOREAN_FONT, 8),
+            flow, text="개인키: 확인 중...", fg="#888888", bg=PAGE, font=(KOREAN_FONT, 8),
         )
-        self.personal_key_status_label.pack(side="left")
+        flow.add(self.personal_key_status_label)
         self.shared_key_status_label = tk.Label(
-            version_bar, text="공용키: 확인 중...", fg="#888888", bg=PAGE, font=(KOREAN_FONT, 8),
+            flow, text="공용키: 확인 중...", fg="#888888", bg=PAGE, font=(KOREAN_FONT, 8),
         )
-        self.shared_key_status_label.pack(side="left", padx=(8, 0))
+        flow.add(self.shared_key_status_label)
         self.proposal_key_status_label = tk.Label(
-            version_bar, text="전략기획실키: 확인 중...", fg="#888888", bg=PAGE, font=(KOREAN_FONT, 8),
+            flow, text="전략기획실키: 확인 중...", fg="#888888", bg=PAGE, font=(KOREAN_FONT, 8),
         )
-        self.proposal_key_status_label.pack(side="left", padx=(8, 0))
+        flow.add(self.proposal_key_status_label)
         # 4.0.2: 라벨에는 짧은 문구만 두고 전체 사유는 마우스오버 툴팁으로(키·URL은 가린 상태).
         self._key_status_tooltips = {
             "개인": _Tooltip(self.personal_key_status_label, ""),
@@ -702,16 +722,14 @@ class App:
             "전략기획실": _Tooltip(self.proposal_key_status_label, ""),
         }
 
-        # 4.7.1(사용자 요청: "메인화면에 온톨로지 사용 유무와 연결상태 체크해") - 키 상태 줄 바로 아래 한 줄. 누르면
+        # 4.7.1(사용자 요청: "메인화면에 온톨로지 사용 유무와 연결상태 체크해") - 키 상태 바로 다음. 누르면
         # 설정 > '온톨로지 사용' 탭이 열리는 링크(4.6.0 안내 줄 링크와 같은 방식, 포커스 테두리 포함). 표시는 설정값과
         # 이미 받은 점검 결과만 읽는 순수 표시라 꺼져 있으면 점검·LLM 호출·서버 요청이 없다(_refresh_concept_main_status).
-        concept_bar = tk.Frame(root, bg=PAGE)
-        concept_bar.pack(side="top", fill="x", padx=px(14), pady=(px(2), 0))
         self.concept_main_label = tk.Label(
-            concept_bar, text="온톨로지 사용: – 사용 안 함", fg=ui_theme.SUBTEXT, bg=PAGE, cursor="hand2", takefocus=1,
+            flow, text="온톨로지 사용: – 사용 안 함", fg=ui_theme.SUBTEXT, bg=PAGE, cursor="hand2", takefocus=1,
             font=(KOREAN_FONT, 8, "underline"), anchor="w", justify="left", highlightthickness=1,
             highlightcolor=ui_theme.ACCENT, highlightbackground=PAGE)
-        self.concept_main_label.pack(side="left", anchor="w")
+        flow.add(self.concept_main_label, wrap=True)
         # 줄에는 상태(색+기호+글자)와 엔진·범위·모델을 바로 보이고, 설명(뜻·사유·마지막 점검·해결 방법)은 기존
         # _Tooltip(테두리 없는 작은 창, focus·grab 없음)으로. 누르거나(창이 열림) 메인 창을 옮기면 바로 닫는다.
         self._concept_main_tooltip = _Tooltip(self.concept_main_label, "")
@@ -719,39 +737,23 @@ class App:
             self.concept_main_label.bind(seq, self._on_concept_main_click)
         root.bind("<Configure>", lambda e: self._concept_main_tooltip._hide() if e.widget is root else None,
                   add="+")
-        concept_bar.bind("<Configure>", lambda e: self.concept_main_label.config(wraplength=max(e.width - 8, 150)))
-        # 4.8.5: 등록 시작 때 LLM 연결 확인이 실패하면 온톨로지 사용 줄 바로 아래에 보이는 경고 한 줄(평소엔 숨김 -
-        # _refresh_concept_main_status가 concept_bar 바로 뒤에 pack/pack_forget). 상태 문구만, 키·주소 없음.
-        self._concept_bar = concept_bar
+        # 4.8.5: 등록 시작 때 LLM 연결 확인이 실패하면 상태 표시 영역 바로 아래에 보이는 경고 한 줄(평소엔 숨김 -
+        # _refresh_concept_main_status가 _concept_bar 바로 뒤에 pack/pack_forget). 상태 문구만, 키·주소 없음.
+        self._concept_bar = flow
         self._concept_warn_padx = px(14)
         self.concept_llm_warn_label = tk.Label(root, text="", fg=ui_theme.WARNING, bg=PAGE, font=(KOREAN_FONT, 8),
                                                anchor="w", justify="left")
-        concept_bar.bind("<Configure>", lambda e: self.concept_llm_warn_label.config(
+        flow.bind("<Configure>", lambda e: self.concept_llm_warn_label.config(
             wraplength=max(e.width - 8, 150)), add="+")
         self._refresh_concept_main_status()
-        self._build_server_concept_bar(root)  # 4.8.4: 서버 개념 기능 상태 줄(온톨로지 사용 줄 바로 아래)
-        self._build_concept_optin_bar(root)  # 4.9.0: 내 개인 저장소 개념 기능 선택(서버 개념 기능 줄 바로 아래)
+        self._build_server_concept_bar(flow)  # 4.8.4: 서버 개념 기능(온톨로지) 상태(온톨로지 사용 바로 다음)
+        self._build_concept_optin_bar(flow)  # 4.9.0: 내 개인 저장소 개념 기능 선택(그 다음)
 
         # 사용자 요청: "UI 상단에 등록된 자료 총 처리 시간 표시해줘" - 등록 중엔 1초마다
-        # 갱신되며 실시간으로 올라가고, 끝나면 그 시점 값에 멈춘 채로(다음 등록 시작 전까지)
-        # 남아있는다. version_bar가 이미 복잡해서 따로 한 줄 둠.
-        timing_bar = tk.Frame(root, bg=PAGE)
-        timing_bar.pack(side="top", fill="x", padx=px(14), pady=(px(2), px(4)))
-
-        # 명시적 사용자 요청: "업데이트 확인 버튼을 메인UI에 표기하고 실행할때 자동으로
-        # 버전체크해서 버전이 다르면 애니메이션으로 표기해줘" - Windows exe로 실행 중일 때만 의미 있음.
-        # 4.0.2(사용자 보고): 둘째 줄(처리 시간 줄)에서 가장 먼저 pack해 최소 창 폭에서도 보이게 한다.
-        self.app_update_label = tk.Label(
-            timing_bar, text="", font=(KOREAN_FONT, 9, "bold"), cursor="hand2", bg=PAGE,
-        )
-        self.app_update_label.pack(side="right")
-        self.app_update_label.bind("<Button-1>", lambda e: self._on_click_app_update_label())
-        self._app_update_blinking = False
-        self._app_update_blink_idx = 0
-        self._app_update_manifest_entry = None
-
-        self.elapsed_time_label = tk.Label(timing_bar, text="", fg="#888888", bg=PAGE, font=(KOREAN_FONT, 8))
-        self.elapsed_time_label.pack(side="left")
+        # 갱신되며 실시간으로 올라가고, 끝나면 그 시점 값에 멈춘 채로(다음 등록 시작 전까지) 남아있는다.
+        self.elapsed_time_label = tk.Label(flow, text="", fg="#888888", bg=PAGE, font=(KOREAN_FONT, 8))
+        flow.add(self.elapsed_time_label)
+        flow.add(tk.Label(flow, text=f"v{APP_VERSION}", fg="#8a94a6", bg=PAGE, font=(KOREAN_FONT, 8)))
         self._registration_running = False
         self._registration_start_time = 0.0
         self._registration_stop_event = threading.Event()
@@ -829,6 +831,14 @@ class App:
             lbl.pack(side="right", padx=(px(8), 0))
             self.transfer_count_labels[key] = lbl
 
+        # 4.10.0: 서버에 실제로 반영된 수(서버 4.28.4 이상에서 등록 중에만 조회, 값이 없으면 숨김)
+        self.ingest_status_label = tk.Label(pbody, text="", fg=ui_theme.SUBTEXT, anchor="w", justify="left",
+                                            font=(KOREAN_FONT, 8))
+        pbody.bind("<Configure>", lambda e: self.ingest_status_label.config(wraplength=max(e.width - 10, 200)), add="+")
+        _add_tooltip(self.ingest_status_label, self._INGEST_STATUS_TIP)
+        self._ingest_detail_frame = detail_frame
+        self._ingest_monitor = ingest_status.IngestMonitor(APP_VERSION)
+        self._ingest_run = None
         self.transfer_result_label = tk.Label(pbody, text="", anchor="w", justify="left", font=(KOREAN_FONT, 9, "bold"))
         pbody.bind("<Configure>", lambda e: self.transfer_result_label.config(wraplength=max(e.width - 10, 200)),
                    add="+")
@@ -921,12 +931,6 @@ class App:
             command=lambda: self._on_store_checked("전략기획실"),
         ).pack(side="left", padx=(15, 0))
 
-        tk.Label(
-            meta_body,
-            text="문서를 Qdrant 벡터DB에 등록해서 AI가 내용을 검색하고 답변에 활용할 수 있게 합니다",
-            fg=ui_theme.SUBTEXT, anchor="w",
-        ).pack(fill="x")
-
         self._build_doc_meta_section(meta_body, canvas)
 
         # --- 카드 2: 파일 등록(끌어다 놓기 / 선택 = 등록 시작) ---
@@ -934,11 +938,16 @@ class App:
         self.drop_label = tk.Label(
             qdrant_frame,
             text="여기로 파일/폴더를 드래그 앤 드롭하면 Qdrant에 등록\n(여러 개 동시 선택 가능)",
-            relief="flat", bd=0, height=5, bg=ui_theme.ACCENT_SOFT, fg=ui_theme.ACCENT,
+            relief="flat", bd=0, bg=ui_theme.ACCENT_SOFT, fg=ui_theme.ACCENT,
             highlightthickness=2, highlightbackground="#a9b8ff",
             font=(KOREAN_FONT, 12), justify="center",
+            height=5 if self._work_area[3] >= px(900) else 3,
+            # 4.10.0: 낮은 화면에서는 영역을 낮춰 스크롤을 줄인다. 그래도 작업 영역이 대략 900px(배율 환산)보다 낮으면 첫
+            # 화면에 다 들어오지 않는다(place_sash가 아래 진행·결과 카드를 우선함)
         )
         self.drop_label.pack(fill="x", pady=(0, px(8)))
+        # 4.10.0: 카드 1에 있던 설명 줄 - 세로 공간을 줄이려고 툴팁으로 옮김
+        _add_tooltip(self.drop_label, "문서를 Qdrant 벡터DB에 등록해서 AI가 내용을 검색하고 답변에 활용할 수 있게 합니다")
 
         btn_frame = tk.Frame(qdrant_frame)
         btn_frame.pack(fill="x")
@@ -1061,6 +1070,9 @@ class App:
             my_storage_frame, text="내 저장소 목록 보기...", command=self.open_my_storage_popup,
         ).pack(anchor="w")
 
+        # 4.10.0: 검색 품질 점검(search_quality.py) - 단추를 누르면 같은 카드 안에 펼쳐진다(새 창 없음)
+        self._build_quality_section(card("검색 품질 점검"))
+
         # --- 위키 문서 등록 (wiki_upload.py, MediaWiki 자동 업로드) ---
         wiki_frame = card("위키 문서 등록", accent=ui_theme.PURPLE)
         # 4.3.0: 위키 연결 상태(시작할 때 한 번, 설정 저장 후 다시 - "URL 목록으로 위키 등록" 카드와 공유)
@@ -1150,6 +1162,10 @@ class App:
                 want = progress_card.body.winfo_reqheight() + progress_card.chrome_height() + px(12) + extra
                 # 작은 화면(예: 1366x768에 배율 150%)에서는 아래 카드(로그 포함)를 우선 보여 주고 위쪽은 스크롤로 본다
                 y = max(total - want, min(px(130), total // 2))
+                # 4.10.0: 끌어다 놓기 영역이 잘리면 위 여유(extra)만큼은 위쪽에 양보한다
+                drop_bottom = self.drop_label.winfo_rooty() + self.drop_label.winfo_height() - scroll_outer.winfo_rooty()
+                if y < drop_bottom:
+                    y = max(y, min(drop_bottom + px(6), total - want + extra))
                 saved = self._saved_window_state
                 if saved and saved.get("bottom"):  # 4.3.0: 지난번 경계 위치(아래 영역 높이) 복원
                     y = total - saved["bottom"]
@@ -1194,7 +1210,7 @@ class App:
         threading.Thread(target=self._check_key_status_on_startup, daemon=True).start()
         self.root.after(300, self._check_wiki_main_status)  # 4.3.0: 위키 연결 상태(시작할 때 한 번)
         self._concept_startup_check()  # 4.7.0: 온톨로지 사용을 켠 경우에만 10초 뒤 점검(꺼져 있으면 아무것도 안 함)
-        # 4.8.4: 서버 개념 기능 상태(읽기 전용 - 온톨로지 사용 설정과 무관, 주소가 있는 저장소만 백그라운드로 한 번)
+        # 4.8.4: 서버 개념 기능(온톨로지) 상태(읽기 전용 - 온톨로지 사용 설정과 무관, 주소가 있는 저장소만 백그라운드로 한 번)
         self._refresh_server_concept_status()
         update_failure = self_update.cleanup_stale_update_files()
         # 4.0.0: 설치 프로그램 방식 업데이트의 결과 판정(마커)과 _update 정리, 설치 상태 안내.
@@ -2390,8 +2406,9 @@ class App:
             "① 맨 위 머리말: [개인인증키 발급/재발급...] · [설정...] · [도움말] 단추. 바로 아래 안내 줄의 "
             "[VS Code 연결 방법]은 'VS Code의 Claude에 RAG 저장소 연결하기'를, [Claude 데스크톱 연결]은 'Claude 데스크톱에 "
             "RAG 저장소 연결하기'를, [매뉴얼]은 이 '프로그램 사용 방법'을 엽니다([도움말] 메뉴와 같은 창)\n",
-            "② 그 아래 줄: 개인키 · 공용키 · 전략기획실키 상태(✓ 정상이면 등록 가능). 오른쪽 끝에 버전, 둘째 줄 오른쪽에 "
-            "새 버전 알림\n",
+            "② 그 아래 줄: 개인키 · 공용키 · 전략기획실키 상태(✓ 정상이면 등록 가능)에 이어 온톨로지 사용 · "
+            "서버 개념 기능(온톨로지) · 개인 저장소 개념 기능 선택 · 처리 시간 · 버전이 가로로 이어집니다(창이 좁으면 다음 "
+            "줄로 넘어감). 새 버전이 있으면 맨 앞에 알림이 나옵니다\n",
             "③ 카드 1 '등록 대상 · 문서 정보'\n",
             "④ 카드 2 '벡터저장소 파일등록'\n",
             "⑤ 아래 고정 영역 3 '진행 · 결과'\n",
@@ -2518,7 +2535,7 @@ class App:
              "다시 실행해도 유지됩니다(자세한 방법은 같은 도움말의 '온톨로지 사용' 절). "
              "입력을 마치거나 [저장]·[연결 확인]을 누르면 칸 아래에 '✓ 연결 정상' / '✗ 연결 실패: 원인'이 나옵니다(실패해도 "
              "저장은 됨, 비밀번호는 칸을 벗어날 때만 확인)."),
-            ("온톨로지 사용 상태 줄 (4.7.1)", "위쪽 키 상태 줄 바로 아래에 '온톨로지 사용: – 사용 안 함'(회색, 기본)이 보입니다. "
+            ("온톨로지 사용 상태 줄 (4.7.1)", "위쪽 키 상태 바로 다음에 '온톨로지 사용: – 사용 안 함'(회색, 기본)이 보입니다. "
              "켜 두면 연결 상태(초록 ✓ 정상 / 주황 ! 주의 / 빨강 ✗ 실패 / 파랑 … 점검 중 / 회색 – 점검 전)와 "
              "엔진·범위·모델을 색과 기호로 바로 보여 줍니다. 마우스를 올리면 그 상태의 뜻·사유·마지막 점검 시각·해결 "
              "방법이 설명으로 뜨고, 누르면(또는 Tab으로 옮겨 Enter) 설정 > '온톨로지 사용' 탭이 열립니다. 꺼져 있으면 점검·LLM "
@@ -2526,24 +2543,40 @@ class App:
             ("LLM 서버 필요·등록 시작 연결 확인 (4.8.5)", "온톨로지 사용에는 LLM 서버가 필요합니다. 이 PC에 Ollama나 LM "
              "Studio 같은 LLM 프로그램을 설치해 실행해 두세요(이 PC 권장, 사내 LLM 서버도 쓸 수 있음). 켜 둔 동안에는 파일 "
              "등록을 시작할 때마다 LLM 서버 연결을 한 번 확인합니다(모델 목록만 묻고 문서는 보내지 않음, 등록은 기다리지 "
-             "않음). 연결되지 않으면 '온톨로지 사용' 줄 아래에 노랑 '⚠ LLM 연결 안 됨 – 이번 등록은 개념 분류를 "
+             "않음). 연결되지 않으면 위쪽 상태 표시 아래에 노랑 '⚠ LLM 연결 안 됨 – 이번 등록은 개념 분류를 "
              "건너뜁니다'가 보이고 진행 로그에도 한 줄 남습니다. 등록은 그대로 하고 설정은 자동으로 끄지 않으며, LLM을 다시 "
              "켜면 다음 등록 시작 때(또는 설정 탭 [점검]) 경고가 사라집니다."),
-            ("서버 개념 기능 줄 (4.8.4)", "'온톨로지 사용' 줄 바로 아래 '서버 개념 기능:' 줄은 체크한 저장소마다 서버(관리자)가 "
+            ("서버 개념 기능(온톨로지) 상태 (4.8.4)", "'온톨로지 사용' 바로 다음의 '서버 개념 기능(온톨로지):' 표시는 체크한 저장소마다 서버(관리자)가 "
              "그 저장소에 개념(온톨로지) 기능을 적용해 두었는지 보여 줍니다: 초록 ✓ 사용 중 / 회색 – 사용 안 함(분류 결과를 "
              "보내도 쓰이지 않으니 관리자에게 적용 요청) / 노랑 ? 확인 불가(구버전 서버·연결 안 됨 - 등록·분류에는 영향 "
              "없음) / 회색 – 서버 설정 필요(저장소 주소 없음 - 확인하지 않음). '온톨로지 사용'(이 PC에서 분류할지)과는 별개라 "
              "꺼 둬도 보이며, 둘 다 켜져 있어야 분류 결과가 쓰입니다. 프로그램 시작·저장소 체크 변경·등록 시작 때만 "
              "확인합니다(30분 보관)."),
-            ("내 개인 저장소에 개념 기능 사용 (4.9.0)", "'서버 개념 기능' 줄 아래 체크는 서버가 내 개인 저장소에 개념 기능을 "
+            ("내 개인 저장소에 개념 기능 사용 (4.9.0)", "'서버 개념 기능(온톨로지)' 다음의 체크는 서버가 내 개인 저장소에 개념 기능을 "
              "쓸지 내가 직접 정합니다(공용·전략기획실 저장소는 관리자가 정함). 켜면 이후 새로 등록하는 문서부터 적용되고 이미 "
              "등록한 문서에는 적용되지 않습니다. 상태: 사용 중(내 선택) / 사용 중(관리자 지정 - 관리자가 지정해 끌 수 없음) / "
              "사용 중(관리자 전체 적용 - 끌 수 있음) / 사용 안 함. 서버에서 개념 기능이 아직 쓰이지 않는 상태면 선택은 "
              "저장되지만 효과가 없다고 안내합니다. '온톨로지 사용'(이 PC에서 LLM으로 분류할지)과는 별개입니다. 개인 저장소를 "
              "체크하고 주소(키)가 있을 때만 보이며, 이 기능이 없는 구버전 서버에서는 보이지 않습니다. 프로그램 시작·개인 저장소 "
              "체크 때 한 번 확인하고, 체크를 바꿀 때만 서버에 보냅니다. 바꾸지 못하면(요청이 너무 잦음 등) 사유를 보여 주고 "
-             "체크를 서버 상태로 되돌립니다(자동으로 다시 보내지 않음)."),
-            ("업데이트", "새 버전이 있으면 위쪽 둘째 줄 오른쪽에 '▲ 새 버전 있음'이 깜박입니다. 누르면 설치됩니다. "
+             "체크를 서버 상태로 되돌립니다(자동으로 다시 보내지 않음). 요청이 너무 잦아 서버가 쉬라고 한 동안에는 체크를 "
+             "누를 수 없습니다(4.10.0)."),
+            ("등록 진행 상태 - 서버 반영 수 (4.10.0)", "등록하는 동안 진행 막대 아래에 '개인: 서버 반영 N건, 개념 연결 N건, 분류 "
+             "거절 N건'이 보입니다. 서버 반영은 저장된 조각 수, 개념 연결은 연결 건수(한 조각이 여러 개념에 연결되면 여러 건), "
+             "분류 거절은 서버가 받아들이지 않은 분류 결과 수이며, 이 PC나 이번 등록만의 수가 아니라 같은 키를 쓰는 모든 PC의 최근 "
+             "24시간 합계입니다. '(개념 기능 사용 중)'은 그 저장소에 서버 개념 기능(온톨로지)이 켜져 있고 실제로 쓰이는 "
+             "상태일 때만 나옵니다. 5초 간격으로 확인하고 등록이 끝나면 멈추며 마지막 값이 남습니다. 서버 4.28.4보다 "
+             "낮거나 확인할 수 없으면 보이지 않습니다(등록에는 영향 없음)."),
+            ("검색 품질 점검 (4.10.0)", "'검색 품질 점검' 카드의 [검색 품질 점검 열기]를 누르면 펼쳐집니다. 저장소(개인·공용·전략기획실)를 "
+             "고르고 [점검 시작]을 누르면 질문을 하나씩 검색해 정답 문서가 몇 번째로 나오는지 잽니다([중지] 가능, 자동으로 "
+             "실행되지 않음). '자동 점검'은 등록한 문서의 제목을 질문으로 쓰는 쉬운 점검이라 정확도가 높게 나옵니다. 공용·"
+             "전략기획실은 이 PC의 등록 기록을 쓰므로 개인 저장소에만 등록한 문서 제목도 검색어로 그 저장소에 전송될 수 있고"
+             "(시작 전에 확인), 그런 문서는 '못 찾음'이 될 수 있습니다. '내 질문으로 "
+             "점검'은 '질문 | 정답 문서'(파일 이름 또는 문서 번호)를 한 줄에 하나씩 적거나 CSV·텍스트 파일을 불러옵니다. "
+             "[목록 저장(이 PC)]은 이 PC에만 저장합니다. 결과는 recall@k(정답이 k번째 안에 나온 비율), MRR(1/순위의 평균), "
+             "결과 없음 수, 지연 시간이며 [CSV 내보내기...]에는 문항 번호·순위·결과 수·지연 시간 숫자만 들어갑니다(질문·문서 "
+             "이름 없음)."),
+            ("업데이트", "새 버전이 있으면 위쪽 상태 표시 맨 앞에 '▲ 새 버전 있음'이 깜박입니다. 누르면 설치됩니다. "
              "안 보이면 [도움말] > '업데이트 확인/설치'."),
             ("VS Code의 Claude에서 쓰기", "[도움말] > 'VS Code의 Claude에 RAG 저장소 연결하기'를 따라 하세요. 머리말 "
              "아래 안내 줄의 [VS Code 연결 방법]으로도 같은 창이 열립니다."),
@@ -3427,7 +3460,7 @@ class App:
         return state
 
     _CONCEPT_MAIN_OFF_TIP = ("사용 안 함 - 온톨로지 사용은 기본 꺼짐입니다. 꺼져 있으면 점검·LLM 호출·서버 요청을 하지 않습니다.\n"
-                             "(아래 '서버 개념 기능' 줄은 서버에 적용 여부만 묻는 별개의 표시입니다.)\n"
+                             "(옆의 '서버 개념 기능(온톨로지)' 표시는 서버에 적용 여부만 묻는 별개의 표시입니다.)\n"
                              "켜려면: 설정 > 온톨로지 사용 탭에서 [저장] → [시험 추출] 통과 → [켜기] (이 줄을 누르면 열림)\n"
                              "LLM 서버(이 PC의 Ollama·LM Studio 등 권장, 사내 LLM 서버도 가능)가 실행 중이어야 합니다.")
     _CONCEPT_MAIN_MEANINGS = {  # 툴팁 첫 줄: 상태가 무슨 뜻인지
@@ -3547,7 +3580,7 @@ class App:
             tooltip.set_text(tip)  # 떠 있는 설명 창도 갱신(QA L-4)
 
     # ------------------------------------------------------------------
-    # 4.8.4: 메인 화면 "서버 개념 기능" 줄 - 체크한 저장소마다 서버(게이트웨이)에 개념(온톨로지) 기능이 적용돼 있는지.
+    # 4.8.4: 메인 화면 "서버 개념 기능(온톨로지)" 줄 - 체크한 저장소마다 서버(게이트웨이)에 개념(온톨로지) 기능이 적용돼 있는지.
     # 판단은 concept_status(qdrant_concept_vocabulary 응답의 enabled, 30분 보관 - 켜서 concept_sync가 있으면 그 캐시를
     # 함께 씀). '온톨로지 사용'(이 PC의 로컬 분류) 설정과 무관한 읽기 전용 조회라 꺼져 있어도 표시하되, 주소(키)가 없는
     # 저장소는 조회하지 않고 '서버 설정 필요'. 조회는 시작·저장소 체크 변경·등록 시작 때만 작업 스레드 하나로(폴링 없음).
@@ -3560,13 +3593,14 @@ class App:
         concept_status.S_NOT_CONFIGURED: ("–", ui_theme.SUBTEXT),
         concept_status.S_CHECKING: ("…", ui_theme.SUBTEXT),
     }
+    SERVER_CONCEPT_OFF_SHORT = "관리자에게 적용 요청 필요"  # 4.10.0: 화면에는 짧게, 전체 설명은 툴팁(아래 문구)
     SERVER_CONCEPT_OFF_NOTICE = ("이 저장소에는 서버에서 개념 기능이 적용되지 않아 분류 결과를 보내도 사용되지 않습니다. "
                                  "관리자에게 적용을 요청하세요.")
     _SERVER_CONCEPT_TIP = (
-        "서버 개념 기능: 저장소(서버)에 회사 개념 목록(온톨로지)이 적용돼 있는지입니다. 관리자가 서버에서 저장소별로 "
+        "서버 개념 기능(온톨로지): 저장소(서버)에 회사 개념 목록(온톨로지)이 적용돼 있는지입니다. 관리자가 서버에서 저장소별로 "
         "적용합니다.\n"
-        "온톨로지 사용(위 줄): 이 PC에서 등록한 문서를 LLM으로 개념 분류할지입니다(설정 > 온톨로지 사용 탭, 기본 꺼짐).\n"
-        "두 가지가 모두 켜져 있어야 분류 결과가 서버에서 쓰입니다. 이 줄은 서버 상태를 읽기만 하며 등록·분류 동작은 "
+        "온톨로지 사용(바로 앞 표시): 이 PC에서 등록한 문서를 LLM으로 개념 분류할지입니다(설정 > 온톨로지 사용 탭, 기본 꺼짐).\n"
+        "두 가지가 모두 켜져 있어야 분류 결과가 서버에서 쓰입니다. 이 표시는 서버 상태를 읽기만 하며 등록·분류 동작은 "
         "바꾸지 않습니다.\n"
         "확인 시점: 프로그램 시작, 저장소 체크 변경, 등록 시작 때(결과는 30분 보관, 확인하지 못한 경우는 5분 뒤 다시 확인).")
     _SERVER_CONCEPT_MEANINGS = {
@@ -3581,25 +3615,23 @@ class App:
                                   ("shared_store_var", concept_status.STORE_SHARED),
                                   ("proposal_store_var", concept_status.STORE_PROPOSAL))
 
-    def _build_server_concept_bar(self, root):
-        """온톨로지 사용 줄 바로 아래 한 줄(+ '사용 안 함'일 때만 보이는 안내 한 줄). 저장소마다 색이 달라야 해서
-        저장소별 글자 칸을 두고, 설명은 기존 _Tooltip(테두리 없는 작은 창, focus·grab 없음)으로 보인다."""
-        px, page = ui_theme.px, ui_theme.PAGE_BG
-        bar = tk.Frame(root, bg=page)
-        bar.pack(side="top", fill="x", padx=px(14), pady=(px(1), 0))
-        row = tk.Frame(bar, bg=page)
-        row.pack(side="top", fill="x")
-        prefix = tk.Label(row, text="서버 개념 기능:", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
+    def _build_server_concept_bar(self, flow):
+        """상태 표시 영역(flow)에서 온톨로지 사용 바로 다음(+ '사용 안 함'일 때만 보이는 짧은 안내). 저장소마다 색이 달라야
+        해서 저장소별 글자 칸을 두고, 설명은 기존 _Tooltip(테두리 없는 작은 창, focus·grab 없음)으로 보인다."""
+        page = ui_theme.PAGE_BG
+        bar = tk.Frame(flow, bg=page)
+        prefix = tk.Label(bar, text="서버 개념 기능(온톨로지):", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
         prefix.pack(side="left")
-        idle = tk.Label(row, text="– 등록할 저장소를 고르면 표시", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
-        stores = {store: tk.Label(row, text="", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
+        idle = tk.Label(bar, text="– 등록할 저장소를 고르면 표시", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
+        stores = {store: tk.Label(bar, text="", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
                   for store in concept_status.STORES}
-        notice = tk.Label(bar, text="", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8), anchor="w", justify="left")
+        notice = tk.Label(flow, text="", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8), anchor="w", justify="left")
+        flow.add(bar)
+        flow.add(notice, wrap=True, visible=False)
         tooltips = [_Tooltip(w, self._SERVER_CONCEPT_TIP) for w in (prefix, idle, notice, *stores.values())]
-        root.bind("<Configure>", lambda e: [t._hide() for t in tooltips] if e.widget is root else None, add="+")
-        bar.bind("<Configure>", lambda e: notice.config(wraplength=max(e.width - 8, 150)))
+        self.root.bind("<Configure>", lambda e: [t._hide() for t in tooltips] if e.widget is self.root else None, add="+")
         self.server_concept_widgets = {"bar": bar, "prefix": prefix, "idle": idle, "stores": stores,
-                                       "notice": notice, "tooltips": tooltips}
+                                       "notice": notice, "tooltips": tooltips, "flow": flow}
         self._render_server_concept_status()
 
     def _server_concept_run_state(self) -> dict:
@@ -3642,13 +3674,13 @@ class App:
                 off.append(label)
         notice = ""
         if off:
-            notice = self.SERVER_CONCEPT_OFF_NOTICE if len(items) == 1 else \
-                f"{'·'.join(off)} 저장소: {self.SERVER_CONCEPT_OFF_NOTICE}"
+            notice = self.SERVER_CONCEPT_OFF_SHORT if len(items) == 1 else \
+                f"{'·'.join(off)}: {self.SERVER_CONCEPT_OFF_SHORT}"
         tip = self._SERVER_CONCEPT_TIP + ("\n\n" + "\n".join(details) if details else "")
         return items, notice, tip
 
     def _render_server_concept_status(self):
-        """서버 개념 기능 줄 다시 그리기(Tk 메인 스레드, 네트워크 없음). 줄이 없거나 창이 닫혔으면 아무것도 안 함."""
+        """서버 개념 기능(온톨로지) 줄 다시 그리기(Tk 메인 스레드, 네트워크 없음). 줄이 없거나 창이 닫혔으면 아무것도 안 함."""
         widgets = self.__dict__.get("server_concept_widgets")
         if not isinstance(widgets, dict):
             return
@@ -3665,10 +3697,7 @@ class App:
                 widgets["stores"][store].config(text=text, fg=color)
                 widgets["stores"][store].pack(side="left", padx=(4, 0))
             widgets["notice"].config(text=notice)
-            if notice:
-                widgets["notice"].pack(side="top", fill="x")
-            else:
-                widgets["notice"].pack_forget()
+            (widgets["flow"].show if notice else widgets["flow"].hide)(widgets["notice"])
         except tk.TclError:
             return
         for tooltip in widgets["tooltips"]:
@@ -3727,12 +3756,12 @@ class App:
     # - 서버가 보낸 글자는 표시하지 않고 정해진 값만 고정 문구로 바꾼다. 키·주소·저장소 이름은 화면·로그에 없음.
     # ------------------------------------------------------------------
     CONCEPT_OPTIN_LABEL = "내 개인 저장소에 개념 기능 사용"
-    CONCEPT_OPTIN_GUIDE = "켜면 이후 새로 등록하는 문서부터 적용됩니다. 이미 등록한 문서에는 적용되지 않습니다."
+    CONCEPT_OPTIN_GUIDE = "(새로 등록하는 문서부터 적용)"  # 4.10.0: 화면에는 짧게, 전체 설명은 툴팁
     CONCEPT_OPTIN_NO_FEATURE = "서버에서 개념 기능이 아직 사용되지 않는 상태라 선택해도 효과가 없습니다(선택은 저장됩니다)."
     _CONCEPT_OPTIN_TIP = (
         "내 개인 저장소에 개념 기능 사용: 서버(관리자 쪽)가 내 개인 저장소에 회사 개념 목록(온톨로지) 기능을 쓸지 내가 "
         "직접 정합니다. 개인 저장소에만 적용되며 공용·전략기획실 저장소는 관리자가 정합니다.\n"
-        "온톨로지 사용(위 줄)은 이 PC에서 등록한 문서를 LLM으로 개념 분류할지이고, 이 체크와는 별개입니다.\n"
+        "온톨로지 사용(앞쪽 표시)은 이 PC에서 등록한 문서를 LLM으로 개념 분류할지이고, 이 체크와는 별개입니다.\n"
         "켜면 이후 새로 등록하는 문서부터 적용되며 이미 등록한 문서에는 적용되지 않습니다.\n"
         "관리자 지정: 관리자가 내 저장소에 지정해 둔 상태라 끌 수 없습니다. 관리자 전체 적용: 관리자가 개인 저장소 전체에 "
         "켜 둔 상태로, 끌 수 있습니다.\n"
@@ -3745,33 +3774,33 @@ class App:
         "error": "서버 오류로 처리하지 못했습니다. 잠시 후 다시 시도하세요.",
     }
 
-    def _build_concept_optin_bar(self, root):
-        """서버 개념 기능 줄 바로 아래(개인 저장소 체크·주소가 있을 때만 보임). 체크박스 + 상태 글자 + 안내 줄."""
-        px, page = ui_theme.px, ui_theme.PAGE_BG
-        anchor = (self.__dict__.get("server_concept_widgets") or {}).get("bar")
-        bar = tk.Frame(root, bg=page)
-        row = tk.Frame(bar, bg=page)
-        row.pack(side="top", fill="x")
-        var = tk.BooleanVar(root, value=False)
-        check = tk.Checkbutton(row, text=self.CONCEPT_OPTIN_LABEL, variable=var, bg=page, activebackground=page,
-                               font=(KOREAN_FONT, 8), command=self._on_concept_optin_toggled)
+    def _build_concept_optin_bar(self, flow):
+        """상태 표시 영역(flow)에서 서버 개념 기능(온톨로지) 다음(개인 저장소 체크·주소가 있을 때만 보임). 체크박스 + 상태
+        글자 + 짧은 안내, 문제가 있을 때만 보이는 사유."""
+        page = ui_theme.PAGE_BG
+        bar = tk.Frame(flow, bg=page)
+        var = tk.BooleanVar(self.root, value=False)
+        check = tk.Checkbutton(bar, text=self.CONCEPT_OPTIN_LABEL, variable=var, bg=page, activebackground=page,
+                               font=(KOREAN_FONT, 8), pady=0, command=self._on_concept_optin_toggled)
         check.pack(side="left")
-        status = tk.Label(row, text="", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
+        status = tk.Label(bar, text="", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
         status.pack(side="left", padx=(4, 0))
-        notice = tk.Label(bar, text="", fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8), anchor="w", justify="left")
-        notice.pack(side="top", fill="x")
-        tooltips = [_Tooltip(w, self._CONCEPT_OPTIN_TIP) for w in (check, status, notice)]
-        root.bind("<Configure>", lambda e: [t._hide() for t in tooltips] if e.widget is root else None, add="+")
-        bar.bind("<Configure>", lambda e: notice.config(wraplength=max(e.width - 8, 150)))
+        guide = tk.Label(bar, text=self.CONCEPT_OPTIN_GUIDE, fg=ui_theme.SUBTEXT, bg=page, font=(KOREAN_FONT, 8))
+        guide.pack(side="left")
+        notice = tk.Label(flow, text="", fg=ui_theme.WARNING, bg=page, font=(KOREAN_FONT, 8), anchor="w", justify="left")
+        flow.add(bar, visible=False)
+        flow.add(notice, wrap=True, visible=False)
+        tooltips = [_Tooltip(w, self._CONCEPT_OPTIN_TIP) for w in (check, status, guide, notice)]
+        self.root.bind("<Configure>", lambda e: [t._hide() for t in tooltips] if e.widget is self.root else None, add="+")
         self.concept_optin_var = var
-        self.concept_optin_widgets = {"bar": bar, "check": check, "status": status, "notice": notice,
-                                      "tooltips": tooltips, "anchor": anchor, "padx": px(14)}
+        self.concept_optin_widgets = {"bar": bar, "check": check, "status": status, "guide": guide, "notice": notice,
+                                      "tooltips": tooltips, "flow": flow}
         self._render_concept_optin()
 
     def _concept_optin_run_state(self) -> dict:
         state = self.__dict__.get("_concept_optin_run")
         if state is None:
-            state = {"getting": False, "setting": False, "desired": None, "prev_selected": False}
+            state = {"getting": False, "setting": False, "desired": None, "prev_selected": False, "wait_job": None}
             self.__dict__["_concept_optin_run"] = state
         return state
 
@@ -3812,7 +3841,7 @@ class App:
             return hidden  # 구버전 서버·개인 저장소 키가 아님 - 조용히 숨김
         run = self._concept_optin_run_state()
         known, problem = snap["known"], snap["problem"]
-        notices = [self.CONCEPT_OPTIN_GUIDE]
+        notices = []
         if run["setting"]:
             view = {"checked": bool(run["desired"]), "enabled": False, "status": "변경 중…", "color": ui_theme.SUBTEXT}
         elif known is None:
@@ -3827,7 +3856,9 @@ class App:
             else:
                 status, color = "사용 안 함", ui_theme.SUBTEXT
             # 관리자 지정은 끌 수 없다(켠 채 비활성). 확인 중에는 누르지 못하게
-            can_click = not (known.enabled and known.source == "admin_list") and not run["getting"]
+            # 4.10.0(보안 L-2): 서버가 쉬라고 한 시간(retry_after)이 지나기 전에도 누르지 못하게
+            can_click = (not (known.enabled and known.source == "admin_list") and not run["getting"]
+                         and not optin.wait_seconds())
             view = {"checked": known.enabled, "enabled": can_click, "status": status, "color": color}
             if known.feature_available is False:
                 notices.append(self.CONCEPT_OPTIN_NO_FEATURE)
@@ -3844,23 +3875,35 @@ class App:
             if not widgets["bar"].winfo_exists():
                 return
             view = self._concept_optin_view()
+            flow = widgets["flow"]
             if not view["visible"]:
-                widgets["bar"].pack_forget()
+                flow.hide(widgets["bar"])
+                flow.hide(widgets["notice"])
                 return
             self.concept_optin_var.set(view["checked"])
             widgets["check"].config(state="normal" if view["enabled"] else "disabled")
             widgets["status"].config(text=view["status"], fg=view["color"])
             widgets["notice"].config(text=view["notice"])
-            if not widgets["bar"].winfo_manager():
-                anchor = widgets.get("anchor")
-                opts = {"side": "top", "fill": "x", "padx": widgets["padx"], "pady": (0, 0)}
-                if anchor is not None and anchor.winfo_exists() and anchor.winfo_manager():
-                    opts["after"] = anchor
-                widgets["bar"].pack(**opts)
+            flow.show(widgets["bar"])
+            (flow.show if view["notice"] else flow.hide)(widgets["notice"])
+            self._concept_optin_schedule_unlock()
         except tk.TclError:
             return
         for tooltip in widgets["tooltips"]:
             tooltip.set_text(self._CONCEPT_OPTIN_TIP)
+
+    def _concept_optin_schedule_unlock(self):
+        """4.10.0: retry_after가 끝나면 다시 그려 체크를 풀어 준다(타이머 하나, 서버 호출 없음)."""
+        run = self._concept_optin_run_state()
+        wait = concept_optin.get_optin().wait_seconds()
+        if not wait or run["wait_job"] is not None:
+            return
+
+        def unlock():
+            run["wait_job"] = None
+            self._render_concept_optin()
+
+        run["wait_job"] = self.root.after(min(wait, 60) * 1000, unlock)
 
     def _refresh_concept_optin(self):
         """프로그램 시작·저장소 체크 변경·등록 시작 때(_refresh_server_concept_status에서). 개인 저장소를 새로 체크했거나
@@ -3898,7 +3941,7 @@ class App:
         except (tk.TclError, AttributeError):
             return
         blocked = (run["setting"] or run["getting"] or known is None or not self._concept_optin_selected()
-                   or (known.enabled and known.source == "admin_list"))
+                   or (known.enabled and known.source == "admin_list") or optin.wait_seconds() > 0)
         if blocked or desired == known.enabled:
             self._render_concept_optin()  # 체크를 서버 상태로 되돌림
             return
@@ -3918,7 +3961,7 @@ class App:
                 state = "사용 안 함" if not result.enabled else \
                     self._CONCEPT_OPTIN_SOURCE_TEXT.get(result.source, "사용 중")
                 self.log(f"[안내] 내 개인 저장소 개념 기능: {state}")
-                # 서버 개념 기능 줄(4.8.4)도 보관 값을 버리고 다시 확인(개인 저장소 한 번)
+                # 서버 개념 기능(온톨로지) 줄(4.8.4)도 보관 값을 버리고 다시 확인(개인 저장소 한 번)
                 try:
                     concept_status.get_status().invalidate(concept_status.STORE_MINE)
                 except Exception:  # noqa: BLE001
@@ -4095,7 +4138,7 @@ class App:
 
     def _refresh_concept_box_if_open(self):
         """4.7.0 QA L5: 열려 있는 설정 화면의 온톨로지 사용 상태 박스를 갱신한다. 창이 없거나 닫혔으면 아무것도 안 함.
-        4.7.1: 메인 화면 온톨로지 사용 줄도 함께 갱신한다. 4.8.4: 서버 개념 기능 줄도 보관 값으로 다시 그린다(네트워크 없음)."""
+        4.7.1: 메인 화면 온톨로지 사용 줄도 함께 갱신한다. 4.8.4: 서버 개념 기능(온톨로지) 줄도 보관 값으로 다시 그린다(네트워크 없음)."""
         self._refresh_concept_main_status()
         self._render_server_concept_status()
         widgets = self.__dict__.get("concept_widgets")
@@ -4782,7 +4825,7 @@ class App:
         put("온톨로지 사용 (4.7.0, 4.8.0에서 '개념 추출'에서 이름 변경, 기본 사용 안 함)\n", "h2")
         put("[설정...] > '온톨로지 사용' 탭('이미지 처리 모델' 탭 바로 오른쪽, 4.7.1부터 별도 탭)은 등록이 끝난 문서 조각을 "
             "LLM이 읽고 회사 개념 목록 안에서 골라 표시하는 기능입니다. 기본은 '사용 안 함'이며, 켜지 않으면 점검·LLM "
-            "호출·서버 요청을 전혀 하지 않아 지금과 똑같이 동작합니다(메인 화면 '서버 개념 기능' 상태 확인은 별개, 아래 참고).\n")
+            "호출·서버 요청을 전혀 하지 않아 지금과 똑같이 동작합니다(메인 화면 '서버 개념 기능(온톨로지)' 상태 확인은 별개, 아래 참고).\n")
         put("켜면 문서 조각의 본문(글자 내용)이 설정한 LLM 서버로 전송됩니다. 기본 주소는 이 PC(Ollama, "
             "http://localhost:11434)입니다. 외부(인터넷·이름 주소)는 '외부 주소로 문서 내용 전송 허용'을 켠 경우에만 "
             "https로 씁니다. 링크 로컬·클라우드 메타데이터(169.254.x.x 등)·0.0.0.0·멀티캐스트 주소는 쓸 수 없습니다.\n",
@@ -4795,17 +4838,17 @@ class App:
             "LLM 서버 필요(4.8.5): 온톨로지 사용에는 LLM 서버가 있어야 합니다. 이 PC에 Ollama나 LM Studio 같은 LLM "
             "프로그램을 설치해 실행해 두세요(이 PC 권장, 사내 LLM 서버도 쓸 수 있습니다). 켜 둔 동안에는 파일 등록을 시작할 "
             "때마다 LLM 서버 연결을 한 번 확인합니다(모델 목록만 묻고 문서는 보내지 않으며, 등록은 기다리지 않고 바로 "
-            "시작). 연결되지 않으면 메인 화면 '온톨로지 사용' 줄 아래에 노랑 '⚠ LLM 연결 안 됨 – 이번 등록은 개념 분류를 "
+            "시작). 연결되지 않으면 메인 화면 위쪽 상태 표시 아래에 노랑 '⚠ LLM 연결 안 됨 – 이번 등록은 개념 분류를 "
             "건너뜁니다'와 진행 로그 한 줄이 나오고, 그 등록의 파일은 LLM을 부르지 않고 '점검 실패'로 건너뜁니다. 설정은 "
             "자동으로 끄지 않으므로 LLM을 다시 켜면 다음 등록 시작 때(또는 이 탭의 [점검]) 경고가 사라지고 다시 분류합니다. "
             "텍스트 붙여넣기 등록은 분류 대상이 아니라 확인하지 않습니다.\n",
-            "메인 화면 키 상태 줄 아래 '온톨로지 사용:' 줄에서 사용 여부와 연결 상태(색·기호·엔진·모델)를 바로 볼 수 있고, "
+            "메인 화면 키 상태 다음의 '온톨로지 사용:'에서 사용 여부와 연결 상태(색·기호·엔진·모델)를 바로 볼 수 있고, "
             "마우스를 올리면 뜻·사유·마지막 점검 시각·해결 방법이 설명으로 뜹니다. 그 줄을 누르면 이 탭이 열립니다.\n",
-            "그 바로 아래 '서버 개념 기능:' 줄(4.8.4)은 이 PC 설정과 별개로, 체크한 저장소에 서버(관리자)가 개념 기능을 "
+            "그 다음 '서버 개념 기능(온톨로지):'(4.8.4)은 이 PC 설정과 별개로, 체크한 저장소에 서버(관리자)가 개념 기능을 "
             "적용해 두었는지(초록 사용 중 / 회색 사용 안 함 / 노랑 확인 불가 / 회색 서버 설정 필요)를 보여 줍니다. '사용 안 "
             "함'인 저장소는 분류 결과를 보내도 서버에서 쓰이지 않으니 관리자에게 적용을 요청하세요. 온톨로지 사용을 꺼 둬도 "
             "표시되며, 프로그램 시작·저장소 체크 변경·등록 시작 때만 서버에 묻습니다(30분 보관, 문서는 보내지 않음).\n",
-            "그 아래 '내 개인 저장소에 개념 기능 사용' 체크(4.9.0, 서버 4.28.3 이상)는 서버가 내 개인 저장소에 개념 기능을 "
+            "그 옆의 '내 개인 저장소에 개념 기능 사용' 체크(4.9.0, 서버 4.28.3 이상)는 서버가 내 개인 저장소에 개념 기능을 "
             "쓸지 내가 직접 정하는 것으로, 이 탭의 온톨로지 사용(이 PC의 LLM 분류)과는 별개입니다. 켜면 이후 새로 등록하는 "
             "문서부터 적용되며, 관리자 지정 저장소는 끌 수 없습니다(체크가 켜진 채 '관리자 지정').\n",
             "상태 박스: 초록 ✓ 정상 / 주황 ! 주의(모델 없음·외부 주소 허용 필요) / 빨강 ✗ 실패(서버 꺼짐·인증 실패·"
@@ -5693,6 +5736,7 @@ class App:
         self._registration_start_time = time.time()
         self._registration_running = True
         stop_event = self._new_upload_stop_event()
+        self._start_ingest_status(personal, shared, proposal)
         self._tick_elapsed_time()
         threading.Thread(
             target=self.run_registration,
@@ -5962,6 +6006,72 @@ class App:
             except Exception:  # noqa: BLE001 - 확인 실패가 등록 시작을 막지 않게
                 app_logger.warning("등록 시작 LLM 연결 확인을 시작하지 못함")
         return self._registration_stop_event
+
+    # ------------------------------------------------------------------
+    # 4.10.0: 등록 진행 상태(ingest_status.py) - 등록 중에만 서버에 반영된 수를 5초마다 물어 진행 화면에 한 줄로 보인다.
+    # 조회·보고는 작업 스레드(_run_in_worker) 하나에서, 화면은 1초 타이머로 메모리 값만 읽어 그린다. 구버전 서버·권한 없음·
+    # 연결 실패면 줄을 보이지 않고 아무 문구도 남기지 않는다. 줄에는 숫자와 저장소 종류만 쓴다.
+    # ------------------------------------------------------------------
+    _INGEST_STATUS_TIP = (
+        "서버가 알려 준 숫자입니다. 이 PC나 이번 등록만의 수가 아니라, 같은 키를 쓰는 모든 PC에서 최근 24시간 동안 저장된 "
+        "합계입니다(서버를 다시 시작하면 0부터).\n"
+        "• 서버 반영: 서버에 저장된 조각 수\n"
+        "• 개념 연결: 서버가 조각을 개념과 연결한 건수. 조각 수가 아니며, 한 조각이 여러 개념에 연결되면 여러 건입니다"
+        "(기록 없음 = 서버에 기록이 없음)\n"
+        "• 분류 거절: 서버가 받아들이지 않은 개념 분류 결과 수\n"
+        "등록하는 동안에만 5초 간격으로 확인하며, 끝난 뒤에는 마지막으로 확인한 값이 남습니다.")
+
+    def _start_ingest_status(self, personal: bool, shared: bool, proposal: bool):
+        """등록 시작 때(Tk 메인 스레드). 화면이 없거나(창 없이 만든 시험용 App) 주소가 있는 저장소가 없으면 아무것도 안 함."""
+        if self.__dict__.get("ingest_status_label") is None:
+            return
+        configured = self._concept_configured_stores()
+        checked = [s for flag, s in ((personal, "mine"), (shared, "shared"), (proposal, "proposal")) if flag]
+        event = self._registration_stop_event  # 이번 등록의 표시 - 새 등록이 시작되면 다른 객체가 됨
+        run = self._ingest_monitor.start(
+            [s for s in checked if s in configured],
+            registering=lambda: self._registration_running and self._registration_stop_event is event,
+            report_values=self._ingest_report_values)
+        self._ingest_run = run
+        self._render_ingest_status()
+        if not run.stores:
+            return
+
+        def tick():
+            if self._ingest_run is run:
+                self._render_ingest_status()
+                if run.registering():
+                    self.root.after(1000, tick)
+
+        try:
+            self._run_in_worker(self.root, lambda: self._ingest_monitor.run(run), lambda _result: tick())
+            self.root.after(1000, tick)
+        except Exception:  # noqa: BLE001 - 표시를 시작하지 못해도 등록은 그대로
+            app_logger.warning("등록 진행 상태 확인을 시작하지 못함")
+
+    def _ingest_report_values(self, store: str):
+        """서버에 알릴 (남은 조각, 분류된 조각, 실패, LLM 정상 여부) - 작업 스레드에서 메모리 값만 읽는다. 온톨로지 사용을
+        껐거나 연동 모듈이 아직 불리지 않았으면 None(보고하지 않음, import도 하지 않음)."""
+        if not vision_models.concept_enabled(register.CONFIG):
+            return None
+        module = sys.modules.get("concept_sync")
+        manager = module.peek_manager() if module is not None else None
+        if manager is None:
+            return None
+        check = self._concept_state()["check"]
+        return (*manager.progress(store), bool(check is not None and check.usable))
+
+    def _render_ingest_status(self):
+        label, run = self.ingest_status_label, self._ingest_run
+        text = ingest_status.status_line(self._ingest_monitor.snapshot(), run.registering()) if run else ""
+        try:
+            label.config(text=text)
+            if text and not label.winfo_manager():
+                label.pack(side="bottom", fill="x", before=self._ingest_detail_frame)
+            elif not text and label.winfo_manager():
+                label.pack_forget()
+        except tk.TclError:
+            pass
 
     def _reset_stop_button(self, event: threading.Event | None = None):
         """작업 종료 후(메인 스레드) - 다음 업로드를 바로 할 수 있게 버튼을 원래대로.
@@ -6248,6 +6358,7 @@ class App:
         self._registration_start_time = time.time()
         # 4.2.0: 붙여넣은 텍스트 등록도 [업로드 중지] 가능. 4.8.5: 텍스트 등록은 개념 분류 대상이 아니라 LLM 확인 안 함
         stop_event = self._new_upload_stop_event(concept_llm_check=False)
+        self._start_ingest_status(personal, shared, proposal)
         self._tick_elapsed_time()
         threading.Thread(
             target=self.run_pasted_registration,
@@ -6654,7 +6765,7 @@ class App:
             if seq != state["seq"] or not tree.winfo_exists():
                 return  # 그 사이 새 검색을 했거나 창이 닫힘
             if isinstance(result, BaseException):
-                reason = register.mask_secrets(register.describe_exception(result))
+                reason = self._search_failure_text(result)
                 set_status(f"검색 실패: {_shorten_text(reason, 200)}", ui_theme.DANGER)
                 return
             state["entries"] = list(result)
@@ -6697,6 +6808,324 @@ class App:
         return {"window": win, "query": query_entry, "code_var": code_var, "code_box": code_box, "tree": tree,
                 "preview": preview, "status_var": status_var, "search_btn": search_btn, "copy_btn": copy_btn,
                 "reveal_btn": reveal_btn, "search": search, "state": state}
+
+    @staticmethod
+    def _search_failure_text(error: BaseException) -> str:
+        """4.10.0: 내 개인 저장소 검색 실패 안내. 서버 거절은 내부 종류 이름 대신 한국어로, 그 밖은 기존 설명 그대로."""
+        if not isinstance(error, register.SearchCallError):
+            return register.mask_secrets(register.describe_exception(error))
+        if error.kind == "rate_limited":
+            return f"요청이 너무 잦아 서버가 잠시 막았습니다. {error.retry_after or 60}초 뒤에 다시 검색하세요."
+        if error.kind == "forbidden":
+            return "이 키로는 개인 저장소를 검색할 수 없습니다. [설정...]의 저장소 주소를 확인하세요."
+        return "서버가 검색을 처리하지 못했습니다. 잠시 뒤 다시 하세요."
+
+    # ------------------------------------------------------------------
+    # 4.10.0: 검색 품질 점검. 로직·지표·CSV는 search_quality(순수 함수), 검색은 register.quality_search(기존 검색 도구).
+    # - [점검 시작]을 누를 때만 돈다(자동 실행 없음). 질문은 하나씩 차례로 보내고 [중지]로 멈춘다.
+    # - 점검 중에는 busy로 다른 저장소 작업과 겹치지 않게 한다.
+    # - 진행 로그·안내 문구에는 숫자와 저장소 종류만 쓴다(질문·문서 이름·키·저장소 이름·예외 문구 없음).
+    # ------------------------------------------------------------------
+    QUALITY_OPEN_TEXT, QUALITY_CLOSE_TEXT = "검색 품질 점검 열기", "검색 품질 점검 접기"
+    _QUALITY_STORES = (("mine", "개인"), ("shared", "공용"), ("proposal", "전략기획실"))
+    _QUALITY_NOTES = {
+        "auto": "쉬운 점검: 등록한 문서의 제목을 그대로 질문으로 쓰므로 정확도가 실제보다 높게 나옵니다. 등록·검색이 제대로 "
+                "되는지 빠르게 확인하는 용도입니다.",
+        "auto_local": " 이 저장소는 문서 목록을 받을 수 없어 이 PC의 등록 기록을 씁니다. 기록에는 저장소 구분이 없어 다른 "
+                      "저장소에 등록한 문서는 '못 찾음'으로 나올 수 있고, 개인 저장소에만 등록한 문서 제목도 검색어로 이 저장소에 "
+                      "전송될 수 있습니다.",
+        "user": "한 줄에 하나씩 '질문 | 정답 문서'로 적습니다. 정답 문서는 파일 이름(확장자 생략 가능) 또는 파일 이름에 든 "
+                "문서 번호입니다. 목록은 이 PC에만 저장하며, 서버에는 질문이 검색어로 하나씩 나갈 뿐 정답과 목록은 보내지 "
+                "않습니다. CSV 파일은 질문, 정답 문서 2열입니다. #으로 시작하는 줄은 건너뛰므로, #으로 시작하는 질문은 앞에 \\를 "
+                "붙입니다(파일에서 불러오면 자동).",
+    }
+    _QUALITY_ERRORS = {
+        "not_configured": "이 저장소의 주소(키)가 설정되지 않았습니다. [설정...]에서 입력하세요.",
+        "forbidden": "이 키로는 이 저장소를 검색할 수 없습니다.",
+        "unknown_tool": "서버가 이 저장소 검색을 지원하지 않습니다.",
+        "rate_limited": "서버의 요청 한도에 계속 걸려 중단했습니다. 잠시 뒤 다시 하세요.",
+        "timeout": "서버가 제때 응답하지 않았습니다.",
+        "errors": "검색 오류가 이어져 중단했습니다. 연결을 확인하세요.",
+    }
+
+    def _build_quality_section(self, parent):
+        px = ui_theme.px
+        head = tk.Frame(parent)
+        head.pack(fill="x")
+        open_btn = tk.Button(head, text=self.QUALITY_OPEN_TEXT, command=self._toggle_quality_panel)
+        open_btn.pack(side="left")
+        tk.Label(head, text="질문의 정답 문서가 몇 번째로 나오는지 잽니다", fg=ui_theme.SUBTEXT).pack(side="left", padx=px(8))
+        panel = tk.Frame(parent)
+
+        store_row = tk.Frame(panel)
+        store_row.pack(fill="x", pady=(px(6), 0))
+        tk.Label(store_row, text="점검할 저장소:").pack(side="left")
+        store_var = tk.StringVar(self.root, value="mine")
+        for value, label in self._QUALITY_STORES:
+            tk.Radiobutton(store_row, text=label, value=value, variable=store_var,
+                           command=self._refresh_quality_mode).pack(side="left", padx=(px(6), 0))
+        tk.Label(store_row, text="상위 k:").pack(side="left", padx=(px(16), px(4)))
+        k_var = tk.StringVar(self.root, value=str(search_quality.DEFAULT_K))
+        k_box = tk.Spinbox(store_row, from_=1, to=search_quality.MAX_K, textvariable=k_var, width=4,
+                           command=self._render_quality_result)
+        k_box.pack(side="left")
+        _add_tooltip(k_box, "정답 문서가 k번째 안에 나오면 맞은 것으로 셉니다. 서버가 한 번에 돌려주는 결과 수(보통 10여 건)보다 "
+                            "크게 해도 값은 같습니다. 점검이 끝난 뒤 바꿔도 다시 계산합니다.")
+        k_var.trace_add("write", lambda *_a: self._render_quality_result())
+
+        mode_row = tk.Frame(panel)
+        mode_row.pack(fill="x", pady=(px(2), 0))
+        mode_var = tk.StringVar(self.root, value="auto")
+        for value, label in (("auto", "자동 점검(등록한 문서 제목)"), ("user", "내 질문으로 점검")):
+            tk.Radiobutton(mode_row, text=label, value=value, variable=mode_var,
+                           command=self._refresh_quality_mode).pack(side="left", padx=(0, px(8)))
+        count_frame = tk.Frame(mode_row)
+        tk.Label(count_frame, text="최대 문항 수:").pack(side="left", padx=(0, px(4)))
+        count_var = tk.StringVar(self.root, value=str(search_quality.DEFAULT_AUTO_COUNT))
+        tk.Spinbox(count_frame, from_=1, to=search_quality.MAX_QUESTIONS, textvariable=count_var, width=5).pack(side="left")
+
+        note = tk.Label(panel, text="", fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9), anchor="w", justify="left")
+        note.pack(fill="x", pady=(px(2), 0))
+
+        user_frame = tk.Frame(panel)
+        text_row = tk.Frame(user_frame)
+        text_row.pack(fill="x")
+        scrollbar = tk.Scrollbar(text_row)
+        scrollbar.pack(side="right", fill="y")
+        text = tk.Text(text_row, height=6, wrap="word", yscrollcommand=scrollbar.set)
+        text.pack(side="left", fill="both", expand=True)
+        scrollbar.config(command=text.yview)
+        file_row = tk.Frame(user_frame)
+        file_row.pack(fill="x", pady=(px(3), 0))
+        tk.Button(file_row, text="질문 파일 불러오기...", command=self._load_quality_file).pack(side="left")
+        tk.Button(file_row, text="목록 저장(이 PC)", command=self._save_quality_questions).pack(side="left", padx=(px(6), 0))
+
+        run_row = tk.Frame(panel)
+        run_row.pack(fill="x", pady=(px(6), 0))
+        start_btn = ui_theme.make_button(run_row, "점검 시작", self.start_quality_check, kind="primary")
+        start_btn.pack(side="left")
+        stop_btn = ui_theme.make_button(run_row, "중지", self.stop_quality_check, kind="danger", state="disabled")
+        stop_btn.pack(side="left", padx=(px(6), 0))
+        export_btn = tk.Button(run_row, text="CSV 내보내기...", command=self.export_quality_csv, state="disabled")
+        export_btn.pack(side="right")
+        status = tk.Label(panel, text="", anchor="w", justify="left")
+        status.pack(fill="x", pady=(px(4), 0))
+        result = tk.Label(panel, text="", anchor="w", justify="left", font=(KOREAN_FONT, 10, "bold"))
+        result.pack(fill="x")
+        panel.bind("<Configure>", lambda e: [w.config(wraplength=max(e.width - 4, 200)) for w in (note, status, result)])
+
+        self._quality = {"running": False, "stop": None, "report": None, "loaded": False}
+        self.quality_widgets = {"open": open_btn, "panel": panel, "store": store_var, "k": k_var, "mode": mode_var,
+                                "count": count_var, "count_frame": count_frame, "note": note, "user_frame": user_frame,
+                                "text": text, "start": start_btn, "stop": stop_btn, "export": export_btn,
+                                "status": status, "result": result, "run_row": run_row}
+        self._refresh_quality_mode()
+
+    def _toggle_quality_panel(self):
+        w = self.quality_widgets
+        if w["panel"].winfo_manager():
+            w["panel"].pack_forget()
+            w["open"].config(text=self.QUALITY_OPEN_TEXT)
+            return
+        if not self._quality["loaded"]:  # 저장한 질문 목록은 처음 펼칠 때 한 번 읽는다
+            self._quality["loaded"] = True
+            questions, problem = search_quality.load_questions()
+            w["text"].insert("1.0", search_quality.to_text(questions))
+            if problem == search_quality.LOAD_DAMAGED:
+                self._set_quality_status("저장된 질문 목록이 손상되어 읽지 못했습니다. 파일은 같은 폴더에 .bak으로 남겨 두었습니다.",
+                                         ui_theme.WARNING)
+            elif problem:
+                self._set_quality_status("저장된 질문 목록을 읽지 못했습니다. 지금 [목록 저장(이 PC)]을 누르면 그 파일을 덮어씁니다.",
+                                         ui_theme.WARNING)
+        w["panel"].pack(fill="x")
+        w["open"].config(text=self.QUALITY_CLOSE_TEXT)
+
+    def _refresh_quality_mode(self):
+        w = self.quality_widgets
+        if w["mode"].get() == "auto":
+            w["user_frame"].pack_forget()
+            w["count_frame"].pack(side="left")
+            local = self._QUALITY_NOTES["auto_local"] if w["store"].get() != "mine" else ""
+            w["note"].config(text=self._QUALITY_NOTES["auto"] + local)
+        else:
+            w["count_frame"].pack_forget()
+            w["user_frame"].pack(fill="x", before=w["run_row"])
+            w["note"].config(text=self._QUALITY_NOTES["user"])
+
+    def _set_quality_status(self, text: str, color: str = ui_theme.SUBTEXT):
+        self.quality_widgets["status"].config(text=text, fg=color)
+
+    def _quality_input_questions(self):
+        """입력칸 -> 질문 목록. 형식 오류면 고정 문구를 보이고 None."""
+        try:
+            return search_quality.parse_text(self.quality_widgets["text"].get("1.0", "end"))
+        except search_quality.QualityError as e:
+            self._set_quality_status(str(e) + " 한 줄에 '질문 | 정답 문서'로 적어 주세요.", ui_theme.WARNING)
+            return None
+
+    def _load_quality_file(self):
+        path = filedialog.askopenfilename(title="질문 파일 불러오기",
+                                          filetypes=[("CSV·텍스트", "*.csv *.txt"), ("모든 파일", "*.*")])
+        if not path:
+            return
+        try:
+            questions = search_quality.read_file(path)
+        except search_quality.QualityError as e:
+            self._set_quality_status(str(e), ui_theme.WARNING)
+            return
+        text = self.quality_widgets["text"]
+        text.delete("1.0", "end")
+        text.insert("1.0", search_quality.to_text(questions))
+        self._set_quality_status(f"질문 {len(questions)}개를 불러왔습니다. [목록 저장(이 PC)]을 누르면 다음에도 쓸 수 있습니다.")
+
+    def _save_quality_questions(self):
+        questions = self._quality_input_questions()
+        if questions is None:
+            return
+        if not questions and not messagebox.askyesno(
+                "질문 목록 비우기", "저장할 질문이 없습니다. 이 PC에 저장된 질문 목록을 비울까요?", default="no"):
+            self._set_quality_status("저장하지 않았습니다.")
+            return
+        if search_quality.save_questions(questions):
+            self._set_quality_status(f"질문 {len(questions)}개를 이 PC에 저장했습니다(서버로 보내지 않음).")
+        else:
+            self._set_quality_status("질문 목록을 저장하지 못했습니다.", ui_theme.DANGER)
+
+    @staticmethod
+    def _bounded_int(value: str, default: int, high: int) -> int:
+        try:
+            return max(1, min(int(value), high))
+        except ValueError:
+            return default
+
+    def _quality_documents(self, store: str) -> list[tuple[str, str]]:
+        """자동 점검용 (source, title) 목록(작업 스레드). 개인은 서버의 내 문서 목록, 공용·전략기획실은 이 PC의 등록 기록."""
+        if store == "mine":
+            return register.quality_my_documents()
+        return search_quality.local_documents(register.EXTRACTED_TEXT_DIR)
+
+    def start_quality_check(self):
+        if self.busy or self._quality["running"]:
+            self._set_quality_status("이미 처리 중입니다. 완료 후 다시 시도하세요.", ui_theme.WARNING)
+            return
+        w = self.quality_widgets
+        store, mode = w["store"].get(), w["mode"].get()
+        if store not in self._concept_configured_stores():
+            self._set_quality_status(self._QUALITY_ERRORS["not_configured"], ui_theme.WARNING)
+            return
+        questions = None
+        if mode == "user":
+            questions = self._quality_input_questions()
+            if questions is None:
+                return
+            if not questions:
+                self._set_quality_status("질문을 한 개 이상 적어 주세요.", ui_theme.WARNING)
+                return
+        elif store != "mine" and not messagebox.askyesno(
+                "자동 점검 확인",
+                f"이 PC에서 등록한 문서의 제목을 {dict(self._QUALITY_STORES)[store]} 저장소에 검색어로 보냅니다.\n"
+                "개인 저장소에만 등록한 문서 제목도 검색어로 이 저장소에 전송될 수 있습니다.\n\n계속할까요?", default="no"):
+            self._set_quality_status("점검을 시작하지 않았습니다.")
+            return
+        count = self._bounded_int(w["count"].get(), search_quality.DEFAULT_AUTO_COUNT, search_quality.MAX_QUESTIONS)
+        stop = threading.Event()
+        progress = {"done": 0, "total": 0, "wait": 0}
+        self._quality.update(running=True, stop=stop, report=None)
+        self.busy = True
+        w["start"].config(state="disabled")
+        w["stop"].config(state="normal")
+        w["export"].config(state="disabled")
+        w["result"].config(text="")
+
+        def on_progress(done, total, wait):  # 작업 스레드 - 값만 바꾸고 화면은 tick이 그린다
+            progress.update(done=done, total=total, wait=wait)
+
+        def job():
+            items = questions
+            if items is None:
+                items = search_quality.auto_questions(self._quality_documents(store), count)
+            progress["total"] = len(items)
+            return search_quality.run_check(items, lambda q: register.quality_search(store, q), stop, on_progress)
+
+        def tick():
+            if self._quality["stop"] is not stop or not self._quality["running"]:
+                return
+            if stop.is_set():
+                text = "중지하는 중… (보낸 검색의 응답을 받은 뒤 멈춥니다)"
+            elif progress["wait"]:
+                text = f"서버 요청 한도 - {progress['wait']}초 쉬었다가 이어 갑니다 ({progress['done']}/{progress['total']})"
+            elif progress["total"]:
+                text = f"점검 중… {progress['done']}/{progress['total']}"
+            else:
+                text = "문서 목록을 확인하는 중…"
+            self._set_quality_status(text)
+            self.root.after(300, tick)
+
+        tick()
+        try:
+            self._run_in_worker(self.root, job, self._quality_done)
+        except Exception as e:  # noqa: BLE001 - 스레드를 못 만듦
+            self._quality_done(e)
+
+    def stop_quality_check(self):
+        if self._quality["running"]:
+            self._quality["stop"].set()
+            self.quality_widgets["stop"].config(state="disabled")
+
+    def _quality_done(self, report):
+        w = self.quality_widgets
+        self._quality["running"] = False
+        self.busy = False
+        w["start"].config(state="normal")
+        w["stop"].config(state="disabled")
+        if not isinstance(report, search_quality.Report):  # 문서 목록을 받지 못함 등(예외 문구는 쓰지 않음)
+            reason = self._QUALITY_ERRORS.get(getattr(report, "kind", None), "서버에 연결하지 못했거나 처리 중 오류가 났습니다.")
+            self._set_quality_status("점검하지 못했습니다. " + reason, ui_theme.DANGER)
+            return
+        self._quality["report"] = report
+        if not report.total:
+            self._set_quality_status("점검할 문서를 찾지 못했습니다. 문서를 등록한 뒤 다시 하거나 '내 질문으로 점검'을 쓰세요.",
+                                     ui_theme.WARNING)
+            return
+        text = f"{len(report.rows)}/{report.total}문항 점검"
+        if report.errors:
+            text += f", 오류 {report.errors}문항(지표와 CSV에서 제외)"
+        if report.stopped:
+            text = "중지했습니다. " + text
+        elif report.aborted:
+            text = f"{self._QUALITY_ERRORS[report.aborted]} {text}"
+        else:
+            text = "완료: " + text
+        bad = report.stopped or report.aborted or report.errors
+        self._set_quality_status(text, ui_theme.WARNING if bad else ui_theme.SUCCESS)
+        w["export"].config(state="normal" if report.rows else "disabled")
+        self._render_quality_result()
+
+    def _render_quality_result(self):
+        report = self._quality["report"]
+        if report is None or not report.rows:
+            return
+        k = self._bounded_int(self.quality_widgets["k"].get(), search_quality.DEFAULT_K, search_quality.MAX_K)
+        s = search_quality.summarize(report.rows, k)
+        self.quality_widgets["result"].config(text=(
+            f"recall@{k} {s['recall'] * 100:.1f}% ({s['found']}/{s['n']}) · MRR {s['mrr']:.3f} · 결과 없음 {s['zero']}건 · "
+            f"지연 평균 {s['avg_ms']:,.0f}ms, p95 {s['p95_ms']:,}ms(연결 시간 포함)"))
+
+    def export_quality_csv(self):
+        report = self._quality["report"]
+        if report is None or not report.rows:
+            return
+        path = filedialog.asksaveasfilename(title="점검 결과 CSV 내보내기", defaultextension=".csv",
+                                            initialfile="search_quality.csv", filetypes=[("CSV", "*.csv")])
+        if not path:
+            return
+        try:
+            search_quality.export_csv(path, report.rows)
+        except search_quality.QualityError as e:
+            self._set_quality_status(str(e), ui_theme.DANGER)
+            return
+        self._set_quality_status(f"결과 {len(report.rows)}문항을 CSV로 저장했습니다(숫자만 - 질문·문서 이름 없음).",
+                                 ui_theme.SUCCESS)
 
     def open_self_service_key_dialog(self):
         """명시적 사용자 요청("qdrant 벡터 등록 프로그램에서 개인저장소 인증키를 발급하는

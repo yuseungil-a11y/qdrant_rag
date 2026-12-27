@@ -21,17 +21,14 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 OUT = REPO / "help_images"
-SOURCES = ["gui.py", "register.py", "wiki_upload.py", "self_update.py", "mcp_config_helper.py", "connect_help.py",
-           "transfer_status.py", "ui_theme.py", "vision_models.py", "window_layout.py", "connection_checks.py",
-           "my_storage.py", "source_trash.py"]
 BADGE = "#d64338"
 
 
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="usage_img_"))
     try:
-        for name in SOURCES:
-            shutil.copy2(REPO / name, tmp / name)
+        for path in REPO.glob("*.py"):
+            shutil.copy2(path, tmp / path.name)
         shutil.copytree(REPO / "assets", tmp / "assets")
         shutil.copytree(REPO / "help_images", tmp / "help_images")
         (tmp / "config.json").write_text(json.dumps({
@@ -116,6 +113,13 @@ def run(tmp: Path) -> int:
     app.personal_key_status_label.config(text="개인키: ✓ 정상", fg="#2e7d32")
     app.shared_key_status_label.config(text="공용키: 미설정", fg="#888888")
     app.proposal_key_status_label.config(text="전략기획실키: 미설정", fg="#888888")
+    server = app.server_concept_widgets
+    server["stores"]["mine"].config(text=f"✓ {gui.concept_status.STATE_TEXT[gui.concept_status.S_ON]}(개인)", fg="#2e7d32")
+    optin = app.concept_optin_widgets
+    optin["check"].config(state="normal")
+    optin["status"].config(text="사용 안 함", fg="#888888")
+    for widgets in (server, optin):
+        widgets["flow"].hide(widgets["notice"])
     app.listbox.delete(0, "end")
     settle()
 
@@ -129,7 +133,7 @@ def run(tmp: Path) -> int:
     setting_btn = find("설정...")
     shot(whole, [
         (1, setting_btn.winfo_rootx() + setting_btn.winfo_width() // 2, setting_btn.winfo_rooty() + 40),
-        (2, rx + 330, app.personal_key_status_label.winfo_rooty() + 8),
+        (2, rx + root.winfo_width() - 34, app.personal_key_status_label.winfo_rooty() + 8),
         (3, card1.winfo_rootx() + card1.winfo_width() - 30, card1.winfo_rooty() + 24),
         (4, card2.winfo_rootx() + card2.winfo_width() - 30, card2.winfo_rooty() + 24),
         (5, card3.winfo_rootx() + card3.winfo_width() - 30, card3.winfo_rooty() + 24),

@@ -12,8 +12,9 @@ concept_status.py처럼 표준 라이브러리만 쓰는 작은 모듈로 분리
 - 성공: {ok: true, enabled, source, feature_available}. source = admin_list(관리자 지정, 끌 수 없음) / user(내 선택) /
   admin_all(관리자 전체 스위치, 끌 수 있음) / none(꺼짐).
 - 실패: {ok: false, reason[, retry_after]} - reason = forbidden / rate_limited(+retry_after, 최소 1초로 보정) / invalid_args / error.
-- 구버전 서버: tools/list에 도구가 없거나(register.call_concept_tool(require_listed=True)) 오류 문구에 unknown tool·not found가
-  있으면 '미지원' -> 화면에서 조용히 숨긴다. 그 밖의 호출 실패(연결·시간 초과·응답 형식 오류)는 '확인 불가'.
+- 구버전 서버: ConceptToolError.kind가 unknown_tool일 때만(tools/list에 도구 없음 등) '미지원' -> 화면에서 조용히 숨긴다.
+  4.10.0(보안 L-1): 오류 본문의 글자(not found 등)로는 판단하지 않는다. 그 밖의 호출 실패는 '확인 불가'.
+- 4.10.0(보안 L-2): rate_limited를 받으면 retry_after가 지날 때까지 체크를 누를 수 없고 get도 하지 않는다(wait_seconds).
 
 호출 시점(폴링 없음, 자동 재시도 없음): 프로그램 시작·개인 저장소를 새로 체크했을 때 get 한 번(보관 값이 RECHECK_SECONDS
 안이면 다시 묻지 않음, 저장소 주소·키를 바꾸면 다시), 사용자가 체크를 바꿀 때만 set. 네트워크 호출은 작업 스레드에서만.
@@ -90,15 +91,8 @@ def parse_response(data) -> OptinResult:
 
 
 def _is_unsupported_error(exc) -> bool:
-    """구버전 서버(도구 없음) 판단: register.ConceptToolError.kind가 unknown_tool이거나 문구에 unknown tool·not found
-    (대소문자 무시). 문구는 판단에만 쓰고 보관·표시하지 않는다."""
-    if getattr(exc, "kind", None) == "unknown_tool":
-        return True
-    try:
-        text = (str(getattr(exc, "message", "") or "") + " " + str(exc)).lower()
-    except Exception:  # noqa: BLE001
-        return False
-    return "unknown tool" in text or "not found" in text
+    """구버전 서버(도구 없음) 판단: register.ConceptToolError.kind만 본다(문구로 판단하지 않음)."""
+    return getattr(exc, "kind", None) == "unknown_tool"
 
 
 def _default_call(store: str, tool: str, args: dict, timeout: float) -> dict:
@@ -134,6 +128,7 @@ class ConceptOptin:
         self._problem: OptinResult | None = None  # 마지막 호출의 문제(거절·확인 불가) - 성공하면 지움
         self._problem_op: str | None = None       # "get" / "set"
         self._checked_at: float | None = None
+        self._blocked_until: float | None = None  # rate_limited의 retry_after가 끝나는 시각
         self._fp: str = ""
 
     # -- 네트워크 없음 --
@@ -155,7 +150,7 @@ class ConceptOptin:
         with self._lock:
             if fp != self._fp:
                 self._known = self._problem = None
-                self._support = self._problem_op = self._checked_at = None
+                self._support = self._problem_op = self._checked_at = self._blocked_until = None
                 self._fp = fp
 
     def snapshot(self) -> dict:
@@ -165,6 +160,17 @@ class ConceptOptin:
             return {"known": self._known, "support": self._support, "problem": self._problem,
                     "problem_op": self._problem_op}
 
+    def _wait_seconds_locked(self) -> int:
+        if self._blocked_until is None:
+            return 0
+        return max(0, math.ceil(self._blocked_until - self._now()))
+
+    def wait_seconds(self) -> int:
+        """서버가 쉬라고 한 시간(retry_after)이 남았으면 그 초, 아니면 0."""
+        self._drop_if_key_changed()
+        with self._lock:
+            return self._wait_seconds_locked()
+
     def should_get(self, newly_selected: bool) -> bool:
         """get이 필요한지: 주소가 없으면 False. 확인한 적 없거나 주소·키가 바뀌었으면 True. 개인 저장소를 새로 체크했으면
         마지막 확인이 RECHECK_SECONDS보다 오래됐을 때만 True. 그 밖(등록 시작 등)에는 False - 폴링하지 않는다."""
@@ -172,6 +178,8 @@ class ConceptOptin:
             return False
         self._drop_if_key_changed()
         with self._lock:
+            if self._wait_seconds_locked():
+                return False
             if self._checked_at is None:
                 return True
             return bool(newly_selected) and self._now() - self._checked_at >= RECHECK_SECONDS
@@ -204,6 +212,7 @@ class ConceptOptin:
             if fp != self._fp:
                 return  # 호출 중에 주소·키가 바뀜 - 옛 키의 결과는 버린다
             self._checked_at = self._now()
+            self._blocked_until = None if result.retry_after is None else self._now() + result.retry_after
             if result.kind == K_OK:
                 self._known, self._support = result, "yes"
                 self._problem = self._problem_op = None

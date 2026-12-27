@@ -87,7 +87,7 @@ VOCAB_STATE_SHORT = {
     V_FAILED: "조회 실패", V_NOT_CONFIGURED: "주소 미설정",
 }
 VOCAB_SKIP_REASONS = {
-    V_DISABLED: "서버 개념 기능 꺼짐(이 저장소는 미적용)",
+    V_DISABLED: "서버 개념 기능(온톨로지) 꺼짐(이 저장소는 미적용)",
     V_OLD_SERVER: "구버전 서버(게이트웨이에 개념 기능 없음)",
     V_API_MISMATCH: "서버 버전이 맞지 않음 – 프로그램 업데이트 필요",
     V_FAILED: "서버 개념 목록 조회 실패(네트워크)",
@@ -254,7 +254,7 @@ class VocabCache:
             self._items.pop(store, None)
 
     def put(self, info: VocabInfo) -> None:
-        """4.8.4: 밖(concept_status - 메인 화면 서버 개념 기능 상태 조회)에서 받은 결과를 넣는다. 이미 있는 값보다
+        """4.8.4: 밖(concept_status - 메인 화면 서버 개념 기능(온톨로지) 상태 조회)에서 받은 결과를 넣는다. 이미 있는 값보다
         오래된 것이면 무시한다(분류용 조회 결과를 덮지 않게)."""
         if not isinstance(info, VocabInfo) or info.store not in STORES:
             return
@@ -668,6 +668,9 @@ class ConceptSync:
         self._lock = threading.Lock()
         self._jobs: list[list[Job]] = []
         self._active_chunks = 0  # 지금 분류 중인 묶음의 조각 수(메모리 상한 계산용)
+        # 4.10.0: 서버에 알리는 분류 진행(저장소별 조각 수) - 남은 조각 / [분류됨, 실패](프로그램 실행 후 누적)
+        self._active_left: dict[str, int] = {}
+        self._totals: dict[str, list[int]] = {}
         self._running = False
         self._thread: threading.Thread | None = None
         self._wake = threading.Event()
@@ -755,6 +758,18 @@ class ConceptSync:
 
     def reclass_count(self) -> int:
         return self.queue.reclass_count(self.known_revs())
+
+    def progress(self, store: str) -> tuple[int, int, int]:
+        """4.10.0: (남은 조각, 분류된 조각, 실패한 조각) - 숫자만."""
+        with self._lock:
+            waiting = sum(len(j.chunks) for batch in self._jobs for j in batch if j.store == store)
+            done, failed = self._totals.get(store, (0, 0))
+            return waiting + self._active_left.get(store, 0), done, failed
+
+    def _count_chunk(self, store: str, ok: bool):
+        with self._lock:
+            self._active_left[store] = max(0, self._active_left.get(store, 0) - 1)
+            self._totals.setdefault(store, [0, 0])[0 if ok else 1] += 1
 
     def status_lines(self) -> list[str]:
         """상태 박스·툴팁용 짧은 줄(개념 이름·파일 이름·키 없음)."""
@@ -849,6 +864,8 @@ class ConceptSync:
                 return
             with self._lock:
                 batch = self._jobs.pop(0) if self._jobs else None
+                for job in batch or ():
+                    self._active_left[job.store] = self._active_left.get(job.store, 0) + len(job.chunks)
             if batch is not None:
                 with self._lock:
                     self._active_chunks = sum(len(j.chunks) for j in batch)
@@ -857,6 +874,7 @@ class ConceptSync:
                 finally:
                     with self._lock:
                         self._active_chunks = 0
+                        self._active_left = {}
                     batch = None
                 self._safe_refresh()
                 continue
@@ -990,18 +1008,20 @@ class ConceptSync:
                     return "done"
                 result = extractor.extract(job.chunks[idx], words, accept_new=send_new)
                 if result.ok:
+                    self._count_chunk(job.store, True)
                     consecutive = 0
                     stats.done += 1
                     tags.append(make_tag(idx, result, vocab, send_new))
                     continue
                 if result.error == ce.ERR_STOPPED:
                     return "stopped"
-                if result.error == ce.ERR_FORMAT:
-                    stats.fail_format += 1
-                    continue
                 if result.error in (ce.ERR_POLICY, ce.ERR_VOCAB):
                     self._skip(stats, [job], result.message or "분류할 수 없는 설정")
                     return "done"
+                self._count_chunk(job.store, False)
+                if result.error == ce.ERR_FORMAT:
+                    stats.fail_format += 1
+                    continue
                 stats.fail_server += 1
                 consecutive += 1
                 if consecutive >= MAX_CONSECUTIVE_SERVER_ERRORS:

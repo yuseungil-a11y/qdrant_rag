@@ -55,6 +55,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -65,7 +66,7 @@ import time
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -3078,6 +3079,11 @@ def call_concept_tool(store: str, tool: str, args: dict, timeout: float = CONCEP
         raise ConceptToolError("unknown_tool" if "Unknown tool" in text else "network", text) from e
     if result is _CONCEPT_TOOL_NOT_LISTED:
         raise ConceptToolError("unknown_tool")
+    return _concept_tool_data(result)
+
+
+def _concept_tool_data(result) -> dict:
+    """도구 응답 -> dict. 도구 오류·dict가 아닌 응답은 ConceptToolError."""
     if _is_tool_error(result):
         message = "\n".join(block.text for block in result.content if hasattr(block, "text")) or str(result)
         raise ConceptToolError("unknown_tool" if "Unknown tool" in message else "tool_error", message)
@@ -3096,6 +3102,39 @@ def call_concept_tool(store: str, tool: str, args: dict, timeout: float = CONCEP
     if not isinstance(data, dict):
         raise ConceptToolError("bad_response")
     return data
+
+
+class ConceptToolSession:
+    """4.10.0: 열려 있는 MCP 세션 하나로 도구를 여러 번 부른다(ingest_status - 조회할 때마다 세션을 새로 열지 않게)."""
+
+    def __init__(self, session: ClientSession):
+        self._session = session
+
+    async def list_tool_names(self) -> set[str]:
+        names, cursor = set(), None
+        for _ in range(_CONCEPT_LIST_MAX_PAGES):
+            listed = await (self._session.list_tools(cursor) if cursor else self._session.list_tools())
+            names.update(t.name for t in (getattr(listed, "tools", None) or ()))
+            cursor = getattr(listed, "nextCursor", None) or getattr(listed, "next_cursor", None)
+            if not cursor:
+                break
+        return names
+
+    async def call(self, tool: str, args: dict) -> dict:
+        return _concept_tool_data(await self._session.call_tool(tool, args))
+
+
+@asynccontextmanager
+async def open_concept_session(store: str, timeout: float):
+    """4.10.0: store("mine"/"shared"/"proposal")의 저장소 키 URL로 세션을 열어 ConceptToolSession을 준다."""
+    url = globals().get(CONCEPT_STORE_URLS.get(store, ""), "") or ""
+    if _is_placeholder_url(url):
+        raise ConceptToolError("not_configured")
+    async with streamablehttp_client(url) as mcp_streams:
+        read, write = mcp_streams[0], mcp_streams[1]
+        async with ClientSession(read, write) as session:
+            await asyncio.wait_for(session.initialize(), timeout)
+            yield ConceptToolSession(session)
 
 
 async def register_text_chunks(
@@ -3869,6 +3908,44 @@ def _keyword_filter(query: str, entries: list[dict]) -> list[dict]:
     return filtered
 
 
+class SearchCallError(Exception):
+    """4.10.0: 검색·목록 호출 실패(kind만 - 질문·주소가 섞일 수 있는 서버 문구는 담지 않음). kind: not_configured /
+    rate_limited(+retry_after 초, 최소 1) / forbidden / timeout / network / tool_error."""
+
+    def __init__(self, kind: str, retry_after: int | None = None):
+        super().__init__(kind)
+        self.kind = kind
+        self.retry_after = retry_after
+
+
+def _retry_after_seconds(value) -> int:
+    """retry_after 값(수 또는 숫자 글자) -> 1초 이상 정수(소수점은 올림). 없거나 이상하면 60초."""
+    try:
+        return max(1, math.ceil(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        return 60
+
+
+def _search_rejection(result) -> SearchCallError | None:
+    """서버가 {"ok": false, "reason": ...}로 거절했으면 그 예외, 아니면 None. 검색 결과(문자열 목록)와 구분하지 않으면
+    거절이 '결과 없음'으로 보인다."""
+    candidates = [_structured_content(result)]
+    for block in getattr(result, "content", None) or ():
+        try:
+            candidates.append(json.loads(getattr(block, "text", "")))
+        except (TypeError, ValueError):
+            pass
+    for data in candidates:
+        if isinstance(data, dict) and isinstance(data.get("result"), dict):
+            data = data["result"]
+        if isinstance(data, dict) and data.get("ok") is False:
+            reason = data.get("reason")
+            if reason == "rate_limited":
+                return SearchCallError("rate_limited", _retry_after_seconds(data.get("retry_after")))
+            return SearchCallError("forbidden" if reason == "forbidden" else "tool_error")
+    return None
+
+
 async def _raw_find(tool_name: str, query: str, mcp_url: str, extra_args: dict | None = None,
                     raise_error: bool = False) -> list[dict]:
     """qdrant-find/qdrant_find_mine을 호출해서 [{"content": str, "metadata": dict}, ...]로
@@ -3882,6 +3959,10 @@ async def _raw_find(tool_name: str, query: str, mcp_url: str, extra_args: dict |
             await session.initialize()
             result = await session.call_tool(tool_name, {"query": query, **(extra_args or {})})
 
+    if raise_error:
+        rejection = _search_rejection(result)
+        if rejection is not None:
+            raise rejection
     if _is_tool_error(result):
         message = "\n".join(block.text for block in result.content if hasattr(block, "text")) or str(result)
         if raise_error:
@@ -3977,6 +4058,50 @@ async def search_my_storage(query: str, project_code: str | None = None) -> list
     return await _raw_find("qdrant_find_mine", query, MCP_URL, extra_args=extra, raise_error=True)
 
 
+QUALITY_SEARCH_TOOLS = {"mine": ("qdrant_find_mine", "MCP_URL"), "shared": ("qdrant-find", "MCP_URL_SHARED"),
+                        "proposal": ("qdrant_find_proposal", "MCP_URL_PROPOSAL")}
+QUALITY_SEARCH_TIMEOUT = 60  # 초 - 검색 한 번(연결 포함)
+
+
+def _run_search_call(coro, timeout: float):
+    """검색·목록 코루틴을 작업 스레드에서 돌리고, 모든 실패를 종류만 남긴 SearchCallError로 바꾼다."""
+    try:
+        return asyncio.run(asyncio.wait_for(coro, timeout))
+    except SearchCallError:
+        raise
+    except (asyncio.TimeoutError, TimeoutError):
+        error = SearchCallError("timeout")
+    except Exception as e:  # noqa: BLE001 - 연결 실패(ExceptionGroup 포함)
+        error = SearchCallError("tool_error" if isinstance(e, RuntimeError) else "network")
+        for leaf in _exception_leaves(e):
+            response = getattr(leaf, "response", None)
+            status = getattr(response, "status_code", None)
+            if status == 429:
+                error = SearchCallError("rate_limited", _retry_after_seconds(response.headers.get("retry-after")))
+            elif status in (401, 403):
+                error = SearchCallError("forbidden")
+    raise error  # except 밖에서 올려 원래 예외(주소·질문이 섞일 수 있음)를 문맥으로 달지 않는다
+
+
+def quality_search(store: str, query: str) -> list[dict]:
+    """4.10.0 검색 품질 점검: 저장소 하나를 기존 검색 도구로 검색해 관련도 순 결과를 그대로 돌려준다(키워드 필터 없음)."""
+    tool, attr = QUALITY_SEARCH_TOOLS[store]
+    url = globals().get(attr) or ""
+    if _is_placeholder_url(url):
+        raise SearchCallError("not_configured")
+    return _run_search_call(_raw_find(tool, query, url, raise_error=True), QUALITY_SEARCH_TIMEOUT)
+
+
+def quality_my_documents() -> list[tuple[str, str]]:
+    """4.10.0 검색 품질 점검: 개인 저장소에 등록된 문서의 (source, title) 목록(기존 qdrant_list_mine)."""
+    if _is_placeholder_url(MCP_URL):
+        raise SearchCallError("not_configured")
+    data = _run_search_call(list_mine_qdrant(raise_error=True), QUALITY_SEARCH_TIMEOUT)
+    sources = data.get("sources")
+    return [(str(s.get("source") or ""), str(s.get("title") or ""))
+            for s in (sources if isinstance(sources, list) else []) if isinstance(s, dict)]
+
+
 async def list_my_project_codes() -> list[str]:
     """개인 저장소에 등록된 사업 코드 목록(qdrant_list_projects, store="mine"). 실패하면 예외."""
     if not MCP_URL:
@@ -4009,7 +4134,7 @@ async def list_my_project_codes() -> list[str]:
     return codes
 
 
-async def list_mine_qdrant() -> dict:
+async def list_mine_qdrant(raise_error: bool = False) -> dict:
     """명시적 사용자 요청("사용자 등록 윈도우 프로그램에서 내 개인 저장소만 보고 싶어") -
     게이트웨이의 qdrant_list_mine을 호출해 본인 개인 저장소에 등록된 파일을 소스별로
     (텍스트 청크 수/이미지 수/제목) 나열한다. search_my_qdrant()는 검색어가 있어야 하는
@@ -4024,6 +4149,8 @@ async def list_mine_qdrant() -> dict:
             await session.initialize()
             result = await session.call_tool("qdrant_list_mine", {})
 
+    if raise_error and _is_tool_error(result):
+        raise _search_rejection(result) or SearchCallError("tool_error")
     if _is_tool_error(result):
         message = "\n".join(block.text for block in result.content if hasattr(block, "text")) or str(result)
         print(f"[오류] {message}")

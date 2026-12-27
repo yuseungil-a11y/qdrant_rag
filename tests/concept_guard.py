@@ -1,7 +1,7 @@
 """4.8.0 보안 S-M3: 시험이 실제 게이트웨이(저장소 키 URL)를 부르지 않게 하는 공용 안전장치.
 
 install(testcase)를 setUp 맨 앞에서 부르면 그 시험 동안
-- register.call_concept_tool / register._call_concept_tool_async / (4.9.0) _call_concept_tool_listed_async를 '호출 금지' 대역으로 바꾸고(부르면 AssertionError,
+- register.call_concept_tool / register._call_concept_tool_async / (4.9.0) _call_concept_tool_listed_async / (4.10.0) open_concept_session을 '호출 금지' 대역으로 바꾸고(부르면 AssertionError,
   호출 기록을 남김 - 작업 스레드 안에서 예외가 삼켜져도 정리 단계에서 시험을 실패시킨다),
 - concept_sync 관리자(_MANAGER)를 임시 폴더 대기열을 쓰는 새 관리자로 바꿔(저장소 루트의 concept_queue.json을 읽거나
   만들지 않음) 시험이 끝나면 멈추고 원래 값으로 되돌린다.
@@ -34,7 +34,12 @@ def install(testcase):
         calls.append(("_call_concept_tool_listed_async", tool))
         raise GatewayLeak("시험에서 실제 게이트웨이 개념 도구 호출 금지")
 
-    patches = [mock.patch.object(register, "call_concept_tool", blocked),
+    def blocked_session(store, timeout):
+        calls.append(("open_concept_session", store))
+        raise GatewayLeak("시험에서 실제 게이트웨이 세션 열기 금지")
+
+    patches = [mock.patch.object(register, "open_concept_session", blocked_session),
+               mock.patch.object(register, "call_concept_tool", blocked),
                mock.patch.object(register, "_call_concept_tool_async", blocked_async),
                mock.patch.object(register, "_call_concept_tool_listed_async", blocked_listed_async)]
     for p in patches:

@@ -211,7 +211,7 @@ class VocabularyTests(_Base):
                         "구버전 서버", "서버 구버전 서버")
 
     def test_disabled(self):
-        self._skip_case(vocab_response(enabled=False), "서버 개념 기능 꺼짐", "서버 꺼짐")
+        self._skip_case(vocab_response(enabled=False), "서버 개념 기능(온톨로지) 꺼짐", "서버 꺼짐")
 
     def test_api_mismatch(self):
         self._skip_case(vocab_response(api=2), "서버 버전이 맞지 않음", "api 불일치")
