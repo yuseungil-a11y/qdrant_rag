@@ -1,15 +1,15 @@
 {
-  "version": "4.10.0",
+  "version": "4.11.0",
   "windows": {
     "path": "releases/windows/utinfo_vdr-4.0.0-win.zip",
     "sha256": "f66c279d8fb1e17f4b8b0b19c4699fe4db1318b6218096cc4e1f047842d47570",
     "format": "zip",
     "installer": {
-      "version": "4.10.0",
-      "url": "https://github.com/yuseungil-a11y/qdrant_rag/releases/download/v4.10.0/utinfo_vdr-4.10.0-setup.exe",
-      "sha256": "8695c30c4da0054129d4c045a78b1ec1be185cb016d5023470f08b09731a2506",
+      "version": "4.11.0",
+      "url": "https://github.com/yuseungil-a11y/qdrant_rag/releases/download/v4.11.0/utinfo_vdr-4.11.0-setup.exe",
+      "sha256": "d98ef01f7e330b5bed2f997b7fc65a246354cfa94254fcaec9516e996864cace",
       "format": "inno",
-      "signature": "5RUFK8VkKFh7nC3wwT6BrXlx4PlOC79hhyNfEW7gHUSziBKbIMpZm23R7/LlcKUP5T1uGaPwLTQ9KyOrsteIAg=="
+      "signature": "zPgs3JaS85aG6em3NTcKHmcPykaN7OCxvkHYRwg1Iqhyl112rDKLYm8VdGifYRcc9WLFbCmczRPixdGbs0SECA=="
     }
   }
 }
