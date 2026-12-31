@@ -2,6 +2,7 @@
 가짜 검색 함수·가짜 세션만 쓰고 서버·실제 사용자 폴더에는 닿지 않는다."""
 import contextlib
 import gc
+import io
 import json
 import os
 import sys
@@ -91,11 +92,16 @@ class QuestionTests(unittest.TestCase):
 
     def test_local_documents(self):
         with tempfile.TemporaryDirectory() as d:
-            Path(d, "a.txt").write_text("=== 원본: C:\\x\\가.pdf ===\n본문", encoding="utf-8")
+            Path(d, "a.txt").write_text("=== 원본: C:\\x\\가.pdf ===\n\n=== 저장소: shared ===\n", encoding="utf-8")  # 이전 기록
+            Path(d, "s.txt").write_text("=== 원본: 공용.pdf ===\n=== 저장소: mine,shared ===\n\n본문", encoding="utf-8")
+            Path(d, "m.txt").write_text("=== 원본: 개인.pdf ===\n=== 저장소: mine ===\n\n본문", encoding="utf-8")
+            Path(d, "x.txt").write_text("=== 원본: 이상.pdf ===\n=== 저장소: other ===\n", encoding="utf-8")
             Path(d, "b.txt").write_text("다른 형식\n", encoding="utf-8")
             Path(d, "c.txt").write_bytes(b"\xff\xfe\x00")
-            self.assertEqual(sq.local_documents(d), [("C:\\x\\가.pdf", "")])
-            self.assertEqual(sq.local_documents(Path(d, "none")), [])
+            read = register.read_dump_header
+            self.assertEqual(sq.local_documents(d, "shared", read), ([("공용.pdf", "")], 2))
+            self.assertEqual(sq.local_documents(d, "proposal", read), ([], 2))
+            self.assertEqual(sq.local_documents(Path(d, "none"), "shared", read), ([], 0))
 
     def test_parse_text_and_roundtrip(self):
         text = "# 주석\n\na | b 질문 | 문서.pdf\n탭 질문\t이름|바.pdf\n"
@@ -170,6 +176,26 @@ class QuestionTests(unittest.TestCase):
         self.assertEqual(sq.title_question("보고\x1b서.pdf", ""), sq.Question("보고서", "보고서.pdf"))
         with self.assertRaises(sq.QualityError):
             sq.parse_text("\x00 | a.pdf")
+
+    def test_set_id(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "sub", "s.json")
+            first = sq.set_id_for("custom", questions(3), {}, path)
+            self.assertRegex(first, r"^[0-9a-f]{8}\Z")
+            self.assertEqual(sq.set_id_for("custom", questions(3), {}, path), first)  # 다시 켜도 같음
+            self.assertNotEqual(sq.set_id_for("auto.mine", questions(3), {}, path), first)
+            changed = sq.set_id_for("custom", questions(3)[::-1], {}, path)
+            self.assertNotEqual(changed, first)
+            self.assertNotEqual(sq.set_id_for("custom", questions(3), {}, path), first)  # 질문에서 계산한 값이 아님
+            path.write_text("[" * 100_000, encoding="utf-8")
+            sq.set_id_for("custom", questions(1), {}, path)
+            with mock.patch.object(sq, "_write_private", return_value=False):  # 저장 실패 - 이번 실행 동안만
+                memory = {}
+                a = sq.set_id_for("custom", questions(2), memory, path)
+                self.assertEqual(sq.set_id_for("custom", questions(2), memory, path), a)
+            with mock.patch.object(sq.secrets, "token_hex", return_value="0123abcd") as token:
+                self.assertEqual(sq.set_id_for("custom", questions(4), {}, path), "0123abcd")
+            token.assert_called_once_with(4)
 
     def test_stored_outside_repo(self):
         self.assertNotIn(REPO, sq.questions_path().parents)
@@ -290,6 +316,59 @@ class CsvTests(unittest.TestCase):
             sq.csv_text([])
 
 
+class DumpStoreTests(unittest.TestCase):
+    def test_header_records_only_stores_actually_saved(self):
+        record = [("본문", {"chunk_index": 0})]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(register, "EXTRACTED_TEXT_DIR", Path(d)):
+            path = Path(d, "x.txt")
+
+            def write(by_store, source="C:\\a\\x.pdf"):
+                register.write_extraction_dump_raw("x", source, record, [], by_store)
+                return register.read_dump_header(path)
+            self.assertEqual(write({"qdrant_store_mine": 1, "qdrant-store": 0}), ("C:\\a\\x.pdf", {"mine"}))
+            self.assertEqual(write({"qdrant-store": 2})[1], {"mine", "shared"})  # 이어서 다른 저장소에 등록
+            self.assertEqual(write({"qdrant_store_proposal": 1}, "다른.pdf")[1], {"proposal"})
+            self.assertEqual(write({}, "모름.pdf")[1], frozenset())
+            self.assertEqual(write({"qdrant_store_mine": 1}, "가 ===\n=== 저장소: shared ===")[1], {"mine"})
+            token = register._STORED_COUNTER.set({"stored": 1, "by_store": {"qdrant-store": 1}})
+            try:
+                register.write_extraction_dump(Path("y.pdf"), record, [])
+            finally:
+                register._STORED_COUNTER.reset(token)
+            self.assertEqual(register.read_dump_header(Path(d, "y.txt"))[1], {"shared"})
+
+
+    def test_delete_removes_store_from_header(self):
+        record = [("본문\n둘째 줄", {"chunk_index": 0})]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(register, "EXTRACTED_TEXT_DIR", Path(d)), \
+                mock.patch.object(register, "MCP_URL_PROPOSAL", FAKE_URL), contextlib.redirect_stdout(io.StringIO()):
+            path, legacy = Path(d, "x.txt"), Path(d, "old.txt")
+            register.write_extraction_dump_raw("x", "가.pdf", record, [], {"qdrant_store_mine": 1, "qdrant-store": 1})
+            legacy.write_text("=== 원본: 가.pdf ===\n\n본문", encoding="utf-8")
+            old, body = legacy.read_bytes(), path.read_text(encoding="utf-8").split("\n", 2)[2]
+
+            def delete(fn, count, source="가.pdf"):
+                async def call(*_a):
+                    return count
+                with mock.patch.object(register, "_call_delete_tool", call), \
+                        mock.patch.object(register, "_call_qdrant_delete", call):
+                    register.asyncio.run(fn(source))
+                return register.read_dump_header(path)[1]
+            self.assertEqual(delete(register.delete_by_source, 0), {"mine", "shared"})  # 지운 것이 없음
+            self.assertEqual(delete(register.delete_by_source, 3, "다른.pdf"), {"mine", "shared"})
+            self.assertEqual(delete(register.delete_proposal_by_source, 1), {"mine", "shared"})
+            self.assertEqual(delete(register.delete_by_source, 3), {"mine"})
+            with mock.patch.object(register.os, "replace", side_effect=OSError):
+                self.assertEqual(delete(register.delete_mine_by_source, 1), {"mine"})
+            self.assertEqual(delete(register.delete_mine_by_source, 1), {"none"})
+            self.assertEqual(path.read_text(encoding="utf-8").split("\n", 2)[2], body)
+            self.assertEqual(legacy.read_bytes(), old)
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["old.txt", "x.txt"])
+            self.assertEqual(sq.local_documents(d, "mine", register.read_dump_header), ([], 1))
+            register.write_extraction_dump_raw("x", "가.pdf", record, [], {"qdrant-store": 1})
+            self.assertEqual(register.read_dump_header(path)[1], {"shared"})
+
+
 class RegisterSearchTests(unittest.TestCase):
     def search(self, reply=None, error=None, store="mine", url=FAKE_URL):
         self.called = []
@@ -387,7 +466,10 @@ class GuiTests(TkCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
+        self.tools, self.sent, self.reply = set(), [], {"ok": True, "accepted": True}
         for p in (mock.patch.object(sq, "data_dir", lambda: self.dir),
+                  mock.patch.object(register, "list_store_tools", side_effect=lambda *_a: set(self.tools)),
+                  mock.patch.object(register, "call_concept_tool", side_effect=self.fake_call),
                   mock.patch.multiple(register, MCP_URL=FAKE_URL, MCP_URL_SHARED="", MCP_URL_PROPOSAL="")):
             p.start()
             self.addCleanup(p.stop)
@@ -399,8 +481,261 @@ class GuiTests(TkCase):
         app._build_quality_section(self.body)
         self.w = app.quality_widgets
 
+    def fake_call(self, store, tool, args, **_kw):
+        self.sent.append((store, tool, args))
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return self.reply
+
     def status(self):
         return self.w["status"].cget("text")
+
+    # -- 4.11.0: 보내기 --
+    BOTH = {"qdrant_eval_report", "qdrant_feedback"}
+
+    def finish_check(self, search=None, n=10):
+        self.w["text"].delete("1.0", "end")
+        self.user_mode("\n".join(f"{SECRET_Q}{i} | {SECRET_DOC}{i}" for i in range(n)))
+        with mock.patch.object(register, "quality_search", search or (lambda _s, _q: [hit(f"{SECRET_DOC}1")])):
+            self.app.start_quality_check()
+            self.pump(lambda: not self.app.busy)
+
+    def press(self, name, answer=True):
+        with mock.patch.object(gui.messagebox, "askyesno", return_value=answer) as ask:
+            self.w["send"][name].invoke()
+            self.pump(lambda: not self.app._quality["sending"])
+        return ask
+
+    def sendable(self, name):
+        return self.w["send"][name].cget("state") == "normal"
+
+    def send_text(self):
+        return self.w["send"]["status"].cget("text")
+
+    def test_send_is_off_by_default_and_needs_confirm(self):
+        self.tools = self.BOTH
+        self.finish_check()
+        send = self.w["send"]
+        self.assertTrue(send["frame"].winfo_manager())
+        self.assertFalse(send["agree"].get() or self.sendable("eval") or self.sendable("feedback"))
+        self.app.send_quality_report()  # 단추를 거치지 않아도 동의 전에는 보내지 않음
+        send["check"].invoke()
+        ask = self.press("eval", answer=False)
+        self.assertEqual(ask.call_args.kwargs["default"], "no")
+        message = ask.call_args.args[1]
+        self.assertIn("계정 이름, 질문, 문서 이름은 점검 결과·피드백에 담거나 함께 저장하지 않습니다. 다만 관리자가 접속 기록이나 "
+                      "사용자별 이용 통계와 비교하면 보낸 사람을 추정할 수 있습니다.", message)
+        self.assertIn("같은 질문 목록의 점검 결과는 같은 PC로 묶여 보입니다.", message)
+        for item in ("문항 번호", "순위", "결과 수", "지연 시간", "점검 종류", "k", "난수 번호"):
+            self.assertIn(item, send["note"].cget("text"))
+        self.assertIn("대상 저장소: 개인\n", message)
+        for text in (message, send["note"].cget("text")):
+            self.assertIn("번호를 다시 쓰려고 질문 목록과 정답 문서 이름을 이 PC에 저장합니다(서버로 보내지 않음)", text)
+        self.assertEqual(self.sent, [])
+        self.assertFalse((self.dir / "quality_sets.json").exists())  # 동의 전에는 번호도 만들지 않음
+
+    def test_old_check_not_sent(self):
+        self.tools = self.BOTH
+        stamp = gui.quality_send.stamp
+        late = lambda: tuple(v + 301 for v in stamp())
+        for name in ("eval", "feedback"):
+            self.finish_check()
+            self.w["send"]["check"].invoke()
+            self.w["send"]["radios"][0].invoke()
+            with mock.patch.object(gui.quality_send, "stamp", late):
+                ask = self.press(name)
+            ask.assert_not_called()
+            self.assertEqual(self.send_text(), "점검이 오래되었습니다. 다시 점검한 뒤 보내세요.")
+            self.assertFalse(self.sendable("eval") or self.sendable("feedback"))
+        for name in ("eval", "feedback"):  # 확인 창을 띄워 둔 사이에 5분이 지남
+            self.finish_check()
+            self.w["send"]["check"].invoke()
+            self.w["send"]["radios"][0].invoke()
+            with mock.patch.object(gui.quality_send, "stamp", stamp) as _s, \
+                    mock.patch.object(gui.messagebox, "askyesno",
+                                      side_effect=lambda *_a, **_k: setattr(gui.quality_send, "stamp", late) or True) as ask:
+                self.w["send"][name].invoke()
+            ask.assert_called_once()
+            self.assertIn("오래되었습니다", self.send_text())
+        self.assertEqual(self.sent, [])
+        self.assertFalse((self.dir / "quality_sets.json").exists())
+
+    def test_changed_store_address_not_sent(self):
+        self.tools = self.BOTH
+        self.finish_check()
+        self.w["send"]["check"].invoke()
+
+        def change(*_a, **_k):
+            register.MCP_URL = FAKE_URL + "-other"  # setUp의 patch가 되돌림
+            return True
+        with mock.patch.object(gui.messagebox, "askyesno", side_effect=change):
+            self.w["send"]["eval"].invoke()
+        self.assertEqual(self.sent, [])
+        self.assertIn("저장소 주소(키)가 바뀌어", self.status())
+        self.assertFalse(self.w["send"]["frame"].winfo_manager())
+
+    def test_empty_file_keeps_text(self):
+        self.user_mode("적어 둔 질문 | 문서.pdf")
+        import xlsx_lite
+        for name, raw in (("a.xlsx", xlsx_lite.build([])), ("b.xlsx", xlsx_lite.build([("질문", "정답 문서")])), ("c.txt", b"")):
+            path = self.dir / name
+            path.write_bytes(raw)
+            with mock.patch.object(gui.filedialog, "askopenfilename", return_value=str(path)):
+                self.app._load_quality_file()
+                self.pump(lambda: not self.app._quality["loading"])
+            self.assertEqual(self.status(), "불러온 질문이 없습니다.")
+            self.assertEqual(self.app._quality_input_questions(), [sq.Question("적어 둔 질문", "문서.pdf")])
+
+    def test_send_report_once_with_numbers_only(self):
+        self.tools = self.BOTH
+        self.finish_check()
+        self.w["send"]["check"].invoke()
+        self.w["k"].set("5")
+        self.press("eval")
+        (store, tool, args), = self.sent
+        self.assertEqual((store, tool, args["check"], args["k"], len(args["items"])),
+                         ("mine", "qdrant_eval_report", "custom", 5, 10))
+        self.assertEqual(set(args), {"store", "check", "k", "items", "set_id"})
+        self.assertTrue(all(set(i) == {"question_no", "rank_found", "results", "latency_ms"} for i in args["items"]))
+        self.assertNotIn(SECRET_Q, repr(args))
+        self.assertNotIn(SECRET_DOC, repr(args))
+        self.assertEqual(self.send_text(), "보냈습니다.")
+        self.assertFalse(self.sendable("eval"))
+        first = args["set_id"]
+        self.finish_check()  # 같은 목록 - 같은 번호, 동의는 다시 꺼짐
+        self.assertFalse(self.w["send"]["agree"].get())
+        self.w["send"]["check"].invoke()
+        self.press("eval")
+        self.finish_check(n=11)  # 목록이 바뀜 - 새 번호
+        self.w["send"]["check"].invoke()
+        self.press("eval")
+        ids = [a["set_id"] for _s, _t, a in self.sent]
+        self.assertEqual(ids[1], first)
+        self.assertNotEqual(ids[2], first)
+        self.assertEqual(self.app.logs, [])
+        self.assertNotIn(SECRET_Q, self.visible_text())
+
+    def test_feedback_once(self):
+        self.tools = self.BOTH
+        self.finish_check()
+        send = self.w["send"]
+        send["check"].invoke()
+        self.assertFalse(self.sendable("feedback"))  # 고르기 전
+        for radio in send["radios"]:  # 빈 값이면 Tk가 모두 고른 모양으로 그린다
+            self.assertNotEqual(send["rating"].get(), str(radio.cget("tristatevalue")))
+        send["radios"][2].invoke()
+        self.assertEqual(str(send["reason"].cget("state")), "readonly")
+        send["reason"].set("찾는 문서가 너무 아래에 있음")
+        send["radios"][0].invoke()  # 맞음 - 사유가 지워지고 고를 수 없음
+        self.assertEqual((str(send["reason"].cget("state")), send["reason"].get()), ("disabled", "사유 없음"))
+        send["radios"][2].invoke()
+        send["reason"].set("찾는 문서가 너무 아래에 있음")
+        self.press("feedback")
+        self.assertEqual(self.sent, [("mine", "qdrant_feedback",
+                                      {"store": "mine", "rating": "wrong", "reason": "low_rank", "count": 1})])
+        self.assertFalse(self.sendable("feedback"))
+        self.app.send_quality_feedback()
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sendable("eval"))  # 점검 결과는 따로
+
+    def test_feedback_not_resent_when_reply_unknown(self):
+        self.tools = self.BOTH
+        self.finish_check()
+        self.reply = register.ConceptToolError("timeout", f"{SECRET_Q} {FAKE_URL}")
+        self.w["send"]["check"].invoke()
+        self.w["send"]["radios"][1].invoke()
+        self.press("feedback")
+        self.assertFalse(self.sendable("feedback"))
+        self.assertIn("받았을 수도", self.send_text())
+        self.assertNotIn(FAKE_KEY, self.visible_text())
+
+    def test_failure_reasons(self):
+        self.tools = self.BOTH
+        for reason, again, text in (("busy", True, "나중에"), ("error", True, "처리하지 못했습니다"),
+                                    ("disabled", False, "서버가 받지 않는 상태"), ("invalid_args", False, "다시 보내지"),
+                                    ("too_large", False, "다시 보내지"), ("rate_limited", True, "30초 뒤")):
+            self.finish_check()
+            self.sent.clear()
+            self.reply = {"ok": False, "reason": reason, "retry_after": 30}
+            self.w["send"]["check"].invoke()
+            self.press("eval")
+            self.assertEqual((len(self.sent), self.sendable("eval")), (1, again), reason)  # 자동 재시도 없음
+            self.assertIn(text, self.send_text())
+        with mock.patch.object(gui.messagebox, "askyesno") as ask:  # 쉬는 시간 안에는 눌러도 보내지 않음
+            self.w["send"]["eval"].invoke()
+        ask.assert_not_called()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_forbidden_or_old_server_hides(self):
+        self.finish_check()  # 도구 없는 서버
+        self.assertFalse(self.w["send"]["frame"].winfo_manager())
+        self.tools = {"qdrant_eval_report"}
+        self.finish_check()
+        self.assertTrue(self.w["send"]["eval_row"].winfo_manager())
+        self.assertFalse(self.w["send"]["feedback_row"].winfo_manager())
+        self.reply = {"ok": False, "reason": "forbidden"}
+        self.w["send"]["check"].invoke()
+        self.press("eval")
+        self.assertFalse(self.w["send"]["frame"].winfo_manager())
+        self.assertIn("보낼 권한이 없습니다", self.status())
+        self.finish_check()
+        self.assertFalse(self.w["send"]["frame"].winfo_manager())
+
+    def test_incomplete_or_error_heavy_check_not_sent(self):
+        self.tools = self.BOTH
+
+        def stop_soon(_s, _q):
+            self.app._quality["stop"].set()
+            return []
+        self.finish_check(stop_soon)
+        self.assertFalse(self.w["send"]["frame"].winfo_manager())
+        calls = []
+
+        def two_errors(_s, _q):
+            calls.append(1)
+            if len(calls) in (2, 5):
+                raise Fail("timeout")
+            return []
+        self.finish_check(two_errors)
+        self.w["send"]["check"].invoke()
+        self.assertFalse(self.sendable("eval"))
+        self.assertIn("10%", self.send_text())
+        self.app.send_quality_report()
+        self.assertEqual(self.sent, [])
+
+    def test_auto_check_uses_only_documents_of_that_store(self):
+        register.MCP_URL_SHARED = FAKE_URL
+        for name, line in (("a", "=== 저장소: mine ==="), ("b", "=== 저장소: shared ==="), ("c", "")):
+            (self.dir / f"{name}.txt").write_text(f"=== 원본: 문서{name}가나.pdf ===\n{line}\n", encoding="utf-8")
+        self.w["store"].set("shared")
+        asked = []
+        with mock.patch.object(register, "EXTRACTED_TEXT_DIR", self.dir), \
+                mock.patch.object(gui.messagebox, "askyesno", return_value=True), \
+                mock.patch.object(register, "quality_search", lambda s, q: asked.append((s, q)) or []):
+            self.app.start_quality_check()
+            self.pump(lambda: not self.app.busy)
+        self.assertEqual(asked, [("shared", "문서b가나")])
+        self.assertIn("이전 등록 기록 1건은 제외", self.status())
+        self.assertIn("다시 등록하지 마세요(공용 저장소에 중복 저장됩니다). '내 질문으로 점검'을 쓰세요", self.status())
+        (self.dir / "b.txt").unlink()  # 대상 0건
+        with mock.patch.object(register, "EXTRACTED_TEXT_DIR", self.dir), \
+                mock.patch.object(gui.messagebox, "askyesno", return_value=True):
+            self.app.start_quality_check()
+            self.pump(lambda: not self.app.busy)
+        self.assertIn("찾지 못했습니다. 저장소 구분이 없는", self.status())
+        self.assertIn("다시 등록하지 마세요", self.status())
+
+    def test_xlsx_example_roundtrip(self):
+        path = self.dir / "예시.xlsx"
+        with mock.patch.object(gui.filedialog, "asksaveasfilename", return_value=str(path)):
+            self.app._save_quality_example()
+        with mock.patch.object(gui.filedialog, "askopenfilename", return_value=str(path)) as ask:
+            self.app._load_quality_file()
+            self.pump(lambda: not self.app._quality["loading"])
+        self.assertIn("*.xlsx", str(ask.call_args.kwargs["filetypes"]))
+        self.assertEqual(self.app._quality_input_questions(), [sq.Question(q, d) for q, d in sq.EXAMPLES])
+        for q, d in sq.EXAMPLES:
+            self.assertIn(f"{q} | {d}", self.visible_text())
 
     def visible_text(self):
         out, todo = [], [self.body]
@@ -523,18 +858,18 @@ class GuiTests(TkCase):
         for store in ("shared", "proposal"):
             self.w["store"].set(store)
             self.app._refresh_quality_mode()
-            self.assertIn("개인 저장소에만 등록한 문서 제목도 검색어로 이 저장소에 전송될 수 있습니다",
+            self.assertIn("개인 저장소에만 등록한 문서와 저장소 구분이 없는",
                           self.w["note"].cget("text"))
             with mock.patch.object(gui.messagebox, "askyesno", return_value=False) as ask, \
                     mock.patch.object(self.app, "_run_in_worker") as run:
                 self.app.start_quality_check()
                 run.assert_not_called()
                 self.assertFalse(self.app.busy)
-                self.assertIn("개인 저장소에만 등록한 문서 제목도", ask.call_args.args[1])
+                self.assertIn("개인 저장소에만 등록한 문서와", ask.call_args.args[1])
                 ask.return_value = True
                 self.app.start_quality_check()
                 run.assert_called_once()
-            self.app._quality_done(sq.Report(total=0))
+            self.app._quality_done(sq.Report(total=0), store, "auto", {"questions": [], "skipped": 0, "finished": (0, 0), "fingerprint": ""})
         with mock.patch.object(gui.messagebox, "askyesno") as ask, mock.patch.object(self.app, "_run_in_worker"):
             self.w["store"].set("mine")
             self.app.start_quality_check()
@@ -550,8 +885,9 @@ class GuiTests(TkCase):
     def test_no_toplevel_or_grab_in_quality_code(self):
         text = (REPO / "gui.py").read_text(encoding="utf-8")
         part = text[text.index("# 4.10.0: 검색 품질 점검. 로직"):text.index("def open_self_service_key_dialog")]
-        for name in ("Toplevel", "grab_set", "focus_force", "self.log(", "print("):
+        for name in ("Toplevel", "grab_set", "focus_force", "self.log("):
             self.assertNotIn(name, part)
+        self.assertNotRegex(part, r"\bprint\(")
 
 
 class FlowFrameTests(TkCase):
@@ -612,9 +948,17 @@ class FlowFrameTests(TkCase):
 
 class ReleaseTextTests(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(gui.APP_VERSION, "4.10.0")
+        self.assertEqual(gui.APP_VERSION, "4.11.0")
         for name in ("README.md", "CHANGELOG.md"):
-            self.assertIn("4.10.0", (REPO / name).read_text(encoding="utf-8"), name)
+            self.assertIn("4.11.0", (REPO / name).read_text(encoding="utf-8"), name)
+
+    def test_card_order_and_no_forbidden_word(self):
+        text = (REPO / "gui.py").read_text(encoding="utf-8")
+        order = [text.index(f'card("{t}') for t in ("등록 대상 · 문서 정보", "벡터저장소 파일등록", "검색 품질 점검",
+                                                    "키워드로 검색해서 삭제", "위키 문서 등록")]
+        self.assertEqual(order, sorted(order))
+        for path in (*REPO.glob("*.py"), REPO / "README.md", REPO / "CHANGELOG.md"):
+            self.assertNotIn("익" + "명", path.read_text(encoding="utf-8"), path.name)
 
     def test_server_concept_wording(self):
         import re

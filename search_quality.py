@@ -15,12 +15,15 @@ import json
 import math
 import os
 import re
+import secrets
 import sys
 import threading
 import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import xlsx_lite
 
 DEFAULT_K, MAX_K = 10, 100
 DEFAULT_AUTO_COUNT, MAX_QUESTIONS = 30, 500
@@ -137,35 +140,37 @@ def auto_questions(documents, limit: int) -> list[Question]:
     return [items[i * len(items) // limit] for i in range(limit)]
 
 
-_DUMP_HEAD_RE = re.compile(r"^=== 원본: (.+) ===$")
-
-
-def local_documents(dump_dir) -> list[tuple[str, str]]:
-    """이 PC에서 등록한 문서 기록(register의 extracted_text/*.txt 첫 줄)에서 원본 경로를 읽는다. 저장소 구분은 기록에 없다."""
-    documents = []
+def local_documents(dump_dir, store: str, read_header) -> tuple[list[tuple[str, str]], int]:
+    """이 PC의 등록 기록(register의 extracted_text/*.txt) 가운데 store에 저장한 문서만 -> ((source, title) 목록, 뺀 기록 수).
+    뺀 기록 수는 저장소 구분이 없는 4.10.0 이전 기록 수다 - 개인 전용 문서일 수 있어 쓰지 않는다.
+    read_header: register.read_dump_header."""
+    documents, unknown = [], 0
     try:
         paths = sorted(Path(dump_dir).glob("*.txt"))
     except OSError:
-        return []
+        return [], 0
     for path in paths:
-        try:
-            with open(path, encoding="utf-8") as f:
-                m = _DUMP_HEAD_RE.match(f.readline(5000).rstrip("\r\n"))
-        except (OSError, UnicodeDecodeError):
+        header = read_header(path)
+        if header is None:
             continue
-        if m:
-            documents.append((m.group(1), ""))
-    return documents
+        source, stores = header
+        if store in stores:
+            documents.append((source, ""))
+        elif not stores:
+            unknown += 1
+    return documents, unknown
 
 
-def _clean_pairs(pairs) -> list[Question]:
+def _clean_pairs(pairs, places=None) -> list[Question]:
+    """places: 오류 문구에 쓸 항목 위치(예: "엑셀 3행") - 없으면 "N번째 항목"."""
     out = []
-    for no, (question, expected) in enumerate(pairs, 1):
+    for i, (question, expected) in enumerate(pairs):
+        place = places[i] if places else f"{i + 1}번째 항목"
         question, expected = _clean(question), _clean(expected)
         if not question or not expected:
-            raise QualityError(f"{no}번째 항목에 질문 또는 정답 문서가 없습니다.")
+            raise QualityError(f"{place}에 질문 또는 정답 문서가 없습니다.")
         if len(question) > MAX_QUESTION_CHARS or len(expected) > MAX_EXPECTED_CHARS:
-            raise QualityError(f"{no}번째 항목이 너무 깁니다(질문 {MAX_QUESTION_CHARS}자, 정답 문서 "
+            raise QualityError(f"{place}: 내용이 너무 깁니다(질문 {MAX_QUESTION_CHARS}자, 정답 문서 "
                                f"{MAX_EXPECTED_CHARS}자까지).")
         out.append(Question(question, expected))
         if len(out) > MAX_QUESTIONS:
@@ -200,8 +205,33 @@ def to_text(questions) -> str:
     return "\n".join(lines)
 
 
+_HEADER_RE = re.compile(r"(?:질문|question)(?:\s*\(\s*1\s*열\s*\))?", re.IGNORECASE)  # 화면 예시의 "질문 (1열)"도
+
+
+def _is_header(cell: str) -> bool:
+    return _HEADER_RE.fullmatch(cell.strip()) is not None
+
+
+# 입력 예시(화면·예시 엑셀)
+EXAMPLES = (("OO시 ITS 제안 범위가 뭐야?", "OO시_ITS_제안서"), ("유지보수 SLA 기준", "12345"))
+
+
+def export_example(path) -> None:
+    """[예시 엑셀 내려받기]: 머리글과 예시 두 줄이 든 .xlsx."""
+    data = xlsx_lite.build((("질문", "정답 문서"), *EXAMPLES))
+    try:
+        with open(path, "wb") as f:
+            f.write(data)
+    except OSError:
+        raise QualityError("예시 파일을 저장하지 못했습니다(다른 프로그램에서 열려 있는지 확인하세요).") from None
+
+
 def read_file(path) -> list[Question]:
-    """질문 파일(.csv = 질문,정답 문서 2열 / 그 밖 = 줄마다 질문 | 정답 문서). UTF-8(BOM 가능)·UTF-16(BOM)·CP949."""
+    """질문 파일(.xlsx 첫 시트·.csv = 질문, 정답 문서 2열 / 그 밖 = 줄마다 질문 | 정답 문서). 글자 파일은 UTF-8(BOM 가능)·
+    UTF-16(BOM)·CP949."""
+    suffix = Path(path).suffix.lower()
+    if suffix in (".xls", ".xlsm", ".xlsb"):
+        raise QualityError("엑셀 파일은 .xlsx 형식만 읽습니다. 엑셀에서 'Excel 통합 문서(.xlsx)'로 저장해 주세요.")
     try:
         with open(path, "rb") as f:
             raw = f.read(MAX_FILE_BYTES + 1)
@@ -209,6 +239,14 @@ def read_file(path) -> list[Question]:
         raise QualityError("파일을 읽지 못했습니다.") from None
     if len(raw) > MAX_FILE_BYTES:
         raise QualityError("파일이 너무 큽니다(1MB 이하).")
+    if suffix == ".xlsx":
+        try:
+            rows = xlsx_lite.read_rows(raw, MAX_QUESTIONS + 2)
+        except xlsx_lite.XlsxError as e:
+            raise QualityError(str(e)) from None
+        if rows and _is_header(rows[0][1]):
+            rows = rows[1:]
+        return _clean_pairs([row[1:] for row in rows], [f"엑셀 {row[0]}행" for row in rows])
     encodings = ("utf-16",) if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "cp949")
     for encoding in encodings:
         try:
@@ -218,13 +256,13 @@ def read_file(path) -> list[Question]:
             continue
     else:
         raise QualityError("파일 글자 형식을 알 수 없습니다(UTF-8로 저장해 주세요).")
-    if Path(path).suffix.lower() != ".csv":
+    if suffix != ".csv":
         return parse_text(text)
     try:
         rows = [row for row in csv.reader(io.StringIO(text)) if any(cell.strip() for cell in row)]
     except csv.Error:
         raise QualityError("CSV 형식 오류입니다.") from None
-    if rows and rows[0][0].strip().casefold() in ("질문", "question"):
+    if rows and _is_header(rows[0][0]):
         rows = rows[1:]
     if any(len(row) < 2 for row in rows):
         raise QualityError("CSV는 질문, 정답 문서 2열이어야 합니다.")
@@ -248,11 +286,9 @@ def questions_path() -> Path:
     return data_dir() / "quality_questions.json"
 
 
-def save_questions(questions, path: Path | None = None) -> bool:
+def _write_private(path: Path, data: dict) -> bool:
     """현재 사용자만 읽게 저장한다: POSIX는 폴더 0700·파일 0600, Windows는 %LOCALAPPDATA%의 상속 권한(본인·관리자만)."""
-    path = Path(path or questions_path())
     tmp = path.with_name(path.name + ".tmp")
-    data = {"version": 1, "items": [{"question": q.question, "expected": q.expected} for q in questions]}
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp.unlink(missing_ok=True)
@@ -267,6 +303,11 @@ def save_questions(questions, path: Path | None = None) -> bool:
         except OSError:
             pass
         return False
+
+
+def save_questions(questions, path: Path | None = None) -> bool:
+    return _write_private(Path(path or questions_path()), {
+        "version": 1, "items": [{"question": q.question, "expected": q.expected} for q in questions]})
 
 
 LOAD_DAMAGED, LOAD_UNREADABLE = "damaged", "unreadable"
@@ -298,6 +339,38 @@ def load_questions(path: Path | None = None) -> tuple[list[Question], str]:
     except OSError:
         return [], LOAD_UNREADABLE
     return [], LOAD_DAMAGED
+
+
+# ---------------------------------------------------------------
+# 4.11.0: 질문 목록 번호(set_id) - 서버로 보낼 때 같은 목록끼리 견주는 난수 8자리
+# ---------------------------------------------------------------
+_SET_ID_RE = re.compile(r"[0-9a-f]{8}")
+
+
+def sets_path() -> Path:
+    return data_dir() / "quality_sets.json"
+
+
+def set_id_for(key: str, questions, remembered: dict, path: Path | None = None) -> str:
+    """질문 목록의 번호. key("custom", "auto.shared" 등)마다 마지막 목록과 번호를 이 PC에만 두고, 목록이 조금이라도 다르면 새
+    난수를 만든다. 번호는 질문과 무관하다(해시가 아님). 파일에 남기지 못하면 remembered(이번 실행 동안의 기억)만 쓴다.
+    사용자가 보내기에 동의했을 때만 부른다."""
+    path = Path(path or sets_path())
+    items = [[q.question, q.expected] for q in questions]
+    sets = {}
+    try:
+        if path.stat().st_size <= MAX_FILE_BYTES * 16:
+            data = json.loads(path.read_text(encoding="utf-8"))["sets"]
+            sets = {k: v for k, v in data.items() if isinstance(v, dict)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        pass
+    for entry in (remembered.get(key), sets.get(key)):
+        if entry and entry.get("items") == items and isinstance(entry.get("set_id"), str) \
+                and _SET_ID_RE.fullmatch(entry["set_id"]):
+            return entry["set_id"]
+    remembered[key] = sets[key] = {"items": items, "set_id": secrets.token_hex(4)}
+    _write_private(path, {"version": 1, "sets": sets})
+    return sets[key]["set_id"]
 
 
 # ---------------------------------------------------------------

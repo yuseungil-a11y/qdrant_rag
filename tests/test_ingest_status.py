@@ -277,6 +277,41 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(len(server.times(tool)), 2, tool)
             self.assert_spacing(server.times(tool), 60)
 
+    def _switch_store(self, left_after_switch):
+        """mine 등록 뒤 분류가 남은 채 shared 등록을 시작한다."""
+        switched = []
+
+        def values(store):
+            if store != "mine":
+                return None
+            left = max(0, (100 if not switched else left_after_switch) - int(self.clock.t - 1000))
+            return left, 100 - left, 0, True
+        server = FakeServer(self.clock)
+        monitor = run_monitor(server, self.clock, seconds=10, values=lambda s: values(s) if self.clock.t < 1010 else None)
+        switched.append(1)
+        at = self.clock.t
+        run_monitor(server, self.clock, stores=("shared",), seconds=20, values=values, monitor=monitor)
+        return server, at
+
+    def test_old_store_reports_continue_when_new_registration_changes_store(self):  # QA L-8
+        server, at = self._switch_store(100)
+        later = [(t, tool, a) for t, s, tool, a in server.calls if s == "mine" and t >= at]
+        self.assertTrue(later)
+        self.assertEqual({tool for _t, tool, _a in later}, {ig.REPORT_TOOL})  # 조회는 하지 않음
+        self.assertEqual((later[-1][2]["queued"], later[-1][2]["classified"]), (0, 100))
+        reports = [t for t, s, tool, _a in server.calls if s == "mine" and tool == ig.REPORT_TOOL]
+        self.assert_spacing(reports, 15)
+        self.assertTrue([1 for _t, s, tool, _a in server.calls if s == "shared" and tool == ig.STATUS_TOOL])
+
+    def test_finished_or_rejected_store_not_carried_over(self):
+        monitor = ig.IngestMonitor("4.11.0", session_factory=FakeServer(self.clock))
+        first = monitor.start(["mine"], lambda: True, lambda _s: (0, 5, 0, True))
+        monitor._sent["mine"] = (0, 5, 0, True)
+        self.assertEqual(monitor.start(["shared"], lambda: True, lambda _s: (0, 5, 0, True)).stores, ["shared"])
+        first = monitor.start(["mine"], lambda: True, lambda _s: (3, 5, 0, True))
+        first.report_off.add("mine")
+        self.assertEqual(monitor.start(["shared"], lambda: True, lambda _s: (3, 5, 0, True)).stores, ["shared"])
+
     def test_one_store_failure_does_not_affect_other(self):
         server = FakeServer(self.clock)
         real = server._call

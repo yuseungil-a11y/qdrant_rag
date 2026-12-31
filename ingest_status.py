@@ -13,7 +13,7 @@ concept_extract를 import하지 않음 - 분류 수는 gui가 이미 불린 관�
 호출 규칙
 - status: 등록 중에만, 5초보다 자주 묻지 않는다(등록을 연달아 해도 앞 등록의 마지막 조회 시각부터 5초).
 - report: 값이 바뀌었을 때만, 최소 15초 간격. 개념 분류는 등록이 끝난 뒤 돌기 때문에 분류가 남아 있는 동안은 등록 뒤에도
-  보고만 이어 간다(status는 묻지 않음).
+  보고만 이어 간다(status는 묻지 않음). 4.11.0: 그 사이 다른 저장소로 새 등록을 시작해도 앞 저장소의 보고는 이어진다.
 - 저장소마다 MCP 세션 하나를 열어 두고 계속 쓴다. 끊기면 한 번의 등록에서 최대 MAX_SESSIONS번까지만 다시 연다.
 - rate_limited면 retry_after(최소 1초)만큼 쉰다. 쉬는 시각은 저장소·도구별로 남겨 새 등록이나 세션 재시작 때도 지킨다. 조회와
   보고를 따로 세어 MAX_RATE_LIMITED번 이어서 거절되면 그 등록에서는 그 도구를 그만 부른다(무한 재시도 없음).
@@ -139,6 +139,8 @@ class Run:
         self.registering = registering
         self.report_values = report_values or (lambda store: None)
         self.stopped = False
+        # 4.11.0: 앞 등록에서 분류가 남은 채 이번 등록에는 없는 저장소 - 조회 없이 남은 분류 보고만 이어 간다
+        self.report_only: set[str] = set()
         self.limited: dict[tuple[str, str], int] = {}  # (도구, 저장소) -> 연속 rate_limited 수(세션을 다시 열어도 이어짐)
         self.report_off: set[str] = set()              # 이 등록에서 보고를 그만둔 저장소
 
@@ -160,10 +162,22 @@ class IngestMonitor:
         self._blocked_until: dict[tuple[str, str], float] = {}  # (도구, 저장소) -> retry_after가 끝나는 시각
 
     def start(self, stores, registering, report_values=None) -> Run:
+        previous = self._current
         self.stop()
         self._items = {}
-        self._current = Run(stores, registering, report_values)
-        return self._current
+        run = Run(stores, registering, report_values)
+        if previous is not None:
+            for store in previous.stores:
+                if store not in run.stores and store not in previous.report_off and self._unreported(run, store):
+                    run.stores.append(store)
+                    run.report_only.add(store)
+        self._current = run
+        return run
+
+    def _unreported(self, run: Run, store: str) -> bool:
+        """이 저장소에 남은 분류나 아직 알리지 않은 값이 있는지(메모리 값만 봄)."""
+        values = self._values(run, store)
+        return values is not None and (values[0] > 0 or (store in self._sent and values != self._sent[store]))
 
     def stop(self):
         if self._current is not None:
@@ -202,7 +216,7 @@ class IngestMonitor:
                 until = self._now() + RECONNECT_DELAY
                 while self._now() < until and self._registering(run):
                     await self._sleep(TICK)
-            if not self._registering(run):
+            if run.stopped or not (self._registering(run) or (store in run.report_only and not attempt)):
                 return
             outcome = await self._session(run, store)
             if outcome != _RECONNECT:
@@ -243,7 +257,7 @@ class IngestMonitor:
         failures = 0
         ended_at = None
         while not run.stopped:
-            registering = self._registering(run)
+            registering = store not in run.report_only and self._registering(run)
             if registering and self._ready(STATUS_TOOL, store):
                 self._last_status[store] = self._now()
                 data = await asyncio.wait_for(session.call(STATUS_TOOL, {"store": store}), CALL_TIMEOUT)

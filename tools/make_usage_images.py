@@ -244,6 +244,35 @@ def run(tmp: Path) -> int:
         (2, app.transfer_file_tree.winfo_rootx() + app.transfer_file_tree.winfo_width() - 70,
          app.transfer_file_tree.winfo_rooty() - 10),
     ], "usage_06_stopped.png")
+
+    # 7) 검색 품질 점검(시험용 값 - 통신 없음, 질문 목록은 임시 폴더)
+    import quality_send
+    import search_quality as sq
+    sq.data_dir = lambda: tmp / "quality"
+    app._toggle_quality_panel()
+    w = app.quality_widgets
+    w["mode"].set("user")
+    app._refresh_quality_mode()
+    w["text"].insert("1.0", sq.to_text([sq.Question(q, d) for q, d in sq.EXAMPLES]))
+    app._quality_sender = quality_send.Sender(tools_fn=lambda store: {quality_send.EVAL_TOOL, quality_send.FEEDBACK_TOOL})
+    app._quality_sender.find_tools("mine")
+    app._quality_done(sq.Report(total=2, rows=[sq.Row(1, 1, 10, 120), sq.Row(2, 3, 10, 180)]), "mine", "custom",
+                      {"questions": [], "skipped": 0, "finished": quality_send.stamp(),
+                       "fingerprint": app._quality_sender.fingerprint("mine")})
+    app.paned.sash_place(0, 0, app.paned.winfo_height() - 160)
+    settle(900)
+    card = w["panel"].master.master
+    view = card.master
+    while not (isinstance(view, tk.Canvas) and view.cget("yscrollcommand")):
+        view = view.master
+    view.yview_moveto((card.winfo_rooty() - view.winfo_rooty() + view.canvasy(0) - 6) / view.bbox("all")[3])
+    settle(600)
+    shot(box_of(card, 2), [
+        (1, w["open"].winfo_rootx() + w["open"].winfo_width() + 8, w["open"].winfo_rooty() + 4),
+        (2, w["text"].winfo_rootx() + w["text"].winfo_width() - 40, w["text"].winfo_rooty() - 14),
+        (3, w["stop"].winfo_rootx() + w["stop"].winfo_width() + 16, w["stop"].winfo_rooty() + 14),
+        (4, w["send"]["check"].winfo_rootx() + w["send"]["check"].winfo_width() + 12, w["send"]["check"].winfo_rooty() + 10),
+    ], "usage_07_quality.png")
     root.destroy()
     return 0
 

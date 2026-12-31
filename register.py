@@ -3194,13 +3194,49 @@ async def register_images(
     return result
 
 
+# 4.11.0: 등록 기록(extracted_text/*.txt) 머리말. 둘째 줄은 이 PC에서 그 문서를 실제로 저장한 저장소 종류("mine"/"shared"/
+# "proposal"만 - 저장소 이름·주소 아님). 4.10.0까지의 기록에는 둘째 줄이 없다(구분 불명).
+DUMP_SOURCE_RE = re.compile(r"=== 원본: (.+) ===")
+# "none"은 저장했다가 모두 지운 문서(4.10.0까지의 구분 불명 기록과 다름).
+DUMP_STORES_RE = re.compile(r"=== 저장소: (none|(?:mine|shared|proposal)(?:,(?:mine|shared|proposal))*) ===")
+_DUMP_STORE_CODES = {"qdrant_store_mine": "mine", "qdrant-store": "shared", "qdrant_store_proposal": "proposal"}
+
+
+def read_dump_header(path: Path) -> tuple[str, frozenset[str]] | None:
+    """등록 기록 파일 -> (원본 표기, 저장소 종류). 저장소 줄이 없으면 빈 집합, 모두 지웠으면 {"none"}, 기록 형식이 아니면 None."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            source = DUMP_SOURCE_RE.fullmatch(f.readline(5000).rstrip("\r\n"))
+            stores = DUMP_STORES_RE.fullmatch(f.readline(200).rstrip("\r\n"))
+    except (OSError, UnicodeDecodeError):
+        return None
+    if source is None:
+        return None
+    return source.group(1), frozenset(stores.group(1).split(",")) if stores else frozenset()
+
+
 def write_extraction_dump_raw(dump_name: str, source_label: str,
-                               text_records: list[tuple[str, dict]], image_records: list[tuple[str, dict]]):
-    """dump_name(파일명으로 안전한 문자열)/source_label(원본 표기)을 직접 지정해서 덤프 파일 작성."""
+                               text_records: list[tuple[str, dict]], image_records: list[tuple[str, dict]],
+                               by_store: dict | None = None):
+    """dump_name(파일명으로 안전한 문자열)/source_label(원본 표기)을 직접 지정해서 덤프 파일 작성.
+    by_store: 저장 툴별 저장 수(없으면 지금 처리 중인 파일의 기록) - 실제로 저장된 저장소만 머리말에 남긴다."""
     if not text_records and not image_records:
         return
     EXTRACTED_TEXT_DIR.mkdir(parents=True, exist_ok=True)
-    lines = [f"=== 원본: {source_label} ===", ""]
+    dump_path = EXTRACTED_TEXT_DIR / f"{dump_name}.txt"
+    source_label = " ".join(str(source_label).splitlines())  # 머리말이 줄바꿈으로 깨지거나 둘째 줄이 꾸며지지 않게
+    if by_store is None:
+        by_store = (_STORED_COUNTER.get() or {}).get("by_store") or {}
+    stores = {_DUMP_STORE_CODES[tool] for tool, n in by_store.items() if n and tool in _DUMP_STORE_CODES}
+    previous = read_dump_header(dump_path)
+    if previous is not None and previous[0] == source_label:
+        stores |= previous[1]  # 같은 문서를 다른 저장소에 이어서 등록한 경우 앞 기록도 유지
+        if len(stores) > 1:
+            stores.discard("none")
+    lines = [f"=== 원본: {source_label} ==="]
+    if stores:
+        lines.append(f"=== 저장소: {','.join(sorted(stores))} ===")
+    lines.append("")
 
     lines.append(f"--- 텍스트 청크 (총 {len(text_records)}개) ---")
     for chunk, metadata in text_records:
@@ -3216,8 +3252,32 @@ def write_extraction_dump_raw(dump_name: str, source_label: str,
         lines.append(info)
         lines.append("")
 
-    dump_path = EXTRACTED_TEXT_DIR / f"{dump_name}.txt"
     dump_path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _forget_dump_store(source: str, store: str) -> None:
+    """저장소에서 문서(source 전체)를 지운 뒤, 등록 기록 머리말에서 그 저장소를 뺀다(본문은 그대로). 실패해도 삭제 결과에는
+    영향이 없고 기록만 예전대로 남는다."""
+    try:
+        paths = list(EXTRACTED_TEXT_DIR.glob("*.txt"))
+    except OSError:
+        return
+    for path in paths:
+        header = read_dump_header(path)
+        if header is None or store not in header[1] or normalize_source(header[0]) != normalize_source(source):
+            continue
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            first, _old, body = path.read_text(encoding="utf-8").split("\n", 2)
+            left = ",".join(sorted(header[1] - {store})) or "none"
+            tmp.write_text(f"{first}\n=== 저장소: {left} ===\n{body}", encoding="utf-8")
+            os.replace(tmp, path)
+        except (OSError, ValueError):
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            _log.warning("등록 기록의 저장소 표시를 고치지 못함")
 
 
 def write_extraction_dump(path: Path, text_records: list[tuple[str, dict]], image_records: list[tuple[str, dict]]):
@@ -3826,7 +3886,7 @@ async def register_pasted_text(
         _STORED_COUNTER.reset(counter_token)
         _STOP_EVENT.reset(stop_token)
 
-    write_extraction_dump_raw(_sanitize_filename(title), source, records, [])
+    write_extraction_dump_raw(_sanitize_filename(title), source, records, [], counter.get("by_store") or {})
     print(f"등록 완료({store_targets_label(store_targets)}): {title} (텍스트 {len(records)}청크)")
     return len(records)
 
@@ -3885,6 +3945,7 @@ async def delete_by_source(source: str) -> int:
         print(f"삭제할 항목이 없습니다: source={source!r}과 일치하는 데이터가 없습니다.")
     else:
         print(f"삭제 완료: source={source!r}, {deleted}개 항목을 삭제했습니다.")
+        _forget_dump_store(source, "shared")
     return deleted
 
 
@@ -3906,6 +3967,14 @@ def _keyword_filter(query: str, entries: list[dict]) -> list[dict]:
         if all(token in haystack for token in tokens):
             filtered.append(entry)
     return filtered
+
+
+def list_store_tools(store: str, timeout: float) -> set[str]:
+    """4.11.0: 저장소 키 URL의 서버에 있는 도구 이름(tools/list만 - 도구는 부르지 않음). 작업 스레드에서만."""
+    async def names():
+        async with open_concept_session(store, timeout) as session:
+            return await session.list_tool_names()
+    return asyncio.run(asyncio.wait_for(names(), timeout))
 
 
 class SearchCallError(Exception):
@@ -4196,6 +4265,7 @@ async def delete_mine_by_source(source: str) -> int:
         print(f"개인 저장소: 삭제할 항목이 없습니다: {source!r}")
     else:
         print(f"개인 저장소: {deleted}개 항목 삭제: {source!r}")
+        _forget_dump_store(source, "mine")
     return deleted
 
 
@@ -4213,6 +4283,7 @@ async def delete_proposal_by_source(source: str) -> int:
         print(f"제안서 자료 저장소: 삭제할 항목이 없습니다: {source!r}")
     else:
         print(f"제안서 자료 저장소: {deleted}개 항목 삭제: {source!r}")
+        _forget_dump_store(source, "proposal")
     return deleted
 
 

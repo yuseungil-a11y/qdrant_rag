@@ -47,6 +47,7 @@ import mcp_config_helper
 import register
 import self_update
 import my_storage
+import quality_send  # 4.11.0: 점검 결과·피드백 보내기(서버 4.29.0+)
 import search_quality  # 4.10.0: 검색 품질 점검
 import source_trash
 import transfer_status
@@ -96,7 +97,7 @@ except Exception:
         pass
 app_logger = _logging.getLogger("gui")
 
-APP_VERSION = "4.10.0"
+APP_VERSION = "4.11.0"
 
 # 4.5.0: 상단 저장소 키 상태(저장소 체크·등록 시작 때 검사)
 KEY_OK, KEY_NOT_SET, KEY_FAILED, KEY_CHECKING = "ok", "not_set", "failed", "checking"
@@ -108,6 +109,11 @@ APP_DISPLAY_NAME = "유티정보 AI Vector 등록 프로그램"
 # 오도록 계속 맨 위에 추가해나간다. CHANGELOG.md의 상세 기술 설명과는 별개로, 사용자가
 # 보기 편하게 한 줄씩 요약한 것(자세한 원인/수정 내용은 CHANGELOG.md 참고).
 VERSION_HISTORY = [
+    ("4.11.0", "'검색 품질 점검' 카드를 파일등록 바로 아래로 옮기고, 질문 목록을 엑셀(.xlsx) 파일로도 불러올 수 있게 함(입력 예시 표시, "
+               "[예시 엑셀 내려받기]). 점검 결과(숫자만)와 결과 평가(맞음·부분·아님)를 원할 때만 서버로 보내는 기능 추가(기본 꺼짐, "
+               "서버 4.29.0 이상, 구버전이면 숨김). 공용·전략기획실 자동 점검은 그 저장소에 등록한 기록이 있는 문서 제목만 쓰도록 바꿔 "
+               "개인 저장소에만 등록한 문서 제목이 나가지 않게 함(4.10.0까지의 등록 기록은 구분이 없어 제외). 저장소를 바꿔 연달아 "
+               "등록해도 앞 저장소의 개념 분류 진행 보고가 끊기지 않게 함"),
     ("4.10.0", "메인 화면 위쪽 상태 줄(키 상태·온톨로지 사용·서버 개념 기능(온톨로지)·개인 저장소 개념 기능 선택·처리 시간)을 가로로 "
                "모아 파일을 끌어다 놓는 영역이 더 위에 보이게 함(창이 좁으면 줄바꿈). 등록 중 진행 화면에 서버에 실제로 반영된 수"
                "(서버 반영·개념 연결·분류 거절, 같은 키를 쓰는 모든 PC의 최근 24시간 합계)를 표시(서버 4.28.4 이상, 구버전이면 숨김). "
@@ -981,6 +987,10 @@ class App:
         self.trash_originals_check.pack(side="left")
         _add_tooltip(self.trash_originals_check, self._TRASH_HELP_TEXT)
 
+        # 4.10.0: 검색 품질 점검(search_quality.py) - 단추를 누르면 같은 카드 안에 펼쳐진다(새 창 없음)
+        # 4.11.0(사용자 요청): 아래쪽에 있어 찾기 어렵다고 해 파일등록 바로 다음으로 옮김
+        self._build_quality_section(card("검색 품질 점검"))
+
         paste_frame = card("벡터저장소 텍스트 등록")
 
         # 4.4.2: 메타정보 적용 범위 안내(창이 좁으면 줄바꿈). 작성날짜 기본값은 text_doc_context 참고.
@@ -1069,9 +1079,6 @@ class App:
         tk.Button(
             my_storage_frame, text="내 저장소 목록 보기...", command=self.open_my_storage_popup,
         ).pack(anchor="w")
-
-        # 4.10.0: 검색 품질 점검(search_quality.py) - 단추를 누르면 같은 카드 안에 펼쳐진다(새 창 없음)
-        self._build_quality_section(card("검색 품질 점검"))
 
         # --- 위키 문서 등록 (wiki_upload.py, MediaWiki 자동 업로드) ---
         wiki_frame = card("위키 문서 등록", accent=ui_theme.PURPLE)
@@ -2508,6 +2515,17 @@ class App:
             put(line, "step")
         put("위쪽 줄의 '처리 시간(완료)'에 전체 걸린 시간이 남습니다.\n", "note")
 
+        put("검색 품질 점검(선택)\n", "h2")
+        picture("usage_07_quality.png")
+        for line in (
+            "① 파일등록 아래 카드의 [검색 품질 점검 열기]를 눌러 펼치고 저장소와 점검 방법을 고릅니다.\n",
+            "② '내 질문으로 점검'은 예시처럼 '질문 | 정답 문서'를 적거나 엑셀·CSV·텍스트 파일을 불러옵니다.\n",
+            "③ [점검 시작]을 누르면 결과가 아래에 나옵니다.\n",
+            "④ 점검 결과(숫자만)와 결과 평가는 원할 때만 보냅니다. 확인란을 켜야 단추를 누를 수 있습니다(서버가 지원할 때만 "
+            "보임).\n",
+        ):
+            put(line, "step")
+
         put("그 밖의 기능\n", "h2")
         for title, body in (
             ("벡터저장소 텍스트 등록", "파일 없이 글을 바로 등록합니다. '제목:'을 적고(Ctrl+V, Mac은 Command+V 가능), '본문:' 칸에 "
@@ -2567,15 +2585,21 @@ class App:
              "24시간 합계입니다. '(개념 기능 사용 중)'은 그 저장소에 서버 개념 기능(온톨로지)이 켜져 있고 실제로 쓰이는 "
              "상태일 때만 나옵니다. 5초 간격으로 확인하고 등록이 끝나면 멈추며 마지막 값이 남습니다. 서버 4.28.4보다 "
              "낮거나 확인할 수 없으면 보이지 않습니다(등록에는 영향 없음)."),
-            ("검색 품질 점검 (4.10.0)", "'검색 품질 점검' 카드의 [검색 품질 점검 열기]를 누르면 펼쳐집니다. 저장소(개인·공용·전략기획실)를 "
-             "고르고 [점검 시작]을 누르면 질문을 하나씩 검색해 정답 문서가 몇 번째로 나오는지 잽니다([중지] 가능, 자동으로 "
-             "실행되지 않음). '자동 점검'은 등록한 문서의 제목을 질문으로 쓰는 쉬운 점검이라 정확도가 높게 나옵니다. 공용·"
-             "전략기획실은 이 PC의 등록 기록을 쓰므로 개인 저장소에만 등록한 문서 제목도 검색어로 그 저장소에 전송될 수 있고"
-             "(시작 전에 확인), 그런 문서는 '못 찾음'이 될 수 있습니다. '내 질문으로 "
-             "점검'은 '질문 | 정답 문서'(파일 이름 또는 문서 번호)를 한 줄에 하나씩 적거나 CSV·텍스트 파일을 불러옵니다. "
-             "[목록 저장(이 PC)]은 이 PC에만 저장합니다. 결과는 recall@k(정답이 k번째 안에 나온 비율), MRR(1/순위의 평균), "
-             "결과 없음 수, 지연 시간이며 [CSV 내보내기...]에는 문항 번호·순위·결과 수·지연 시간 숫자만 들어갑니다(질문·문서 "
-             "이름 없음)."),
+            ("검색 품질 점검 (4.10.0)", "파일등록 아래 '검색 품질 점검' 카드의 [검색 품질 점검 열기]를 누르면 펼쳐집니다. 저장소(개인·"
+             "공용·전략기획실)를 고르고 [점검 시작]을 누르면 질문을 하나씩 검색해 정답 문서가 몇 번째로 나오는지 잽니다([중지] 가능, "
+             "자동으로 실행되지 않음). '자동 점검'은 등록한 문서의 제목을 질문으로 쓰는 쉬운 점검이라 정확도가 높게 나옵니다. 공용·"
+             "전략기획실은 이 PC에서 그 저장소에 등록한 기록이 있는 문서만 씁니다(개인 저장소에만 등록한 문서와 저장소 구분이 없는 "
+             "4.10.0까지의 기록은 제외 - 포함하려고 다시 등록하면 중복 저장되니 '내 질문으로 점검'을 쓰세요). 결과는 recall@k(정답이 k번째 안에 나온 비율), MRR(1/순위의 평균), 결과 없음 수, 지연 "
+             "시간이며 [CSV 내보내기...]에는 문항 번호·순위·결과 수·지연 시간 숫자만 들어갑니다(질문·문서 이름 없음)."),
+            ("내 질문으로 점검 - 엑셀 불러오기 (4.11.0)", "'질문 | 정답 문서'(파일 이름 또는 문서 번호)를 한 줄에 하나씩 적거나 [질문 파일 "
+             "불러오기...]로 엑셀(.xlsx)·CSV·텍스트 파일을 불러옵니다. 엑셀은 첫 시트의 1열에 질문, 2열에 정답 문서를 적고 첫 행의 "
+             "머리글('질문')은 건너뜁니다(1MB, 500문항까지, 수식은 저장된 값만 읽음). [예시 엑셀 내려받기]로 양식을 받을 수 있습니다. "
+             "[목록 저장(이 PC)]은 이 PC에만 저장합니다."),
+            ("점검 결과·피드백 보내기 (4.11.0, 선택)", "끝까지 마친 점검 아래에 보내기 칸이 나옵니다(서버 4.29.0 이상에서만). 기본은 꺼짐이며, "
+             "확인란을 켜고 단추를 누른 뒤 확인 창에서 '예'를 눌러야 한 번 보냅니다(자동 전송 없음). " + quality_send.SENT_ITEMS_TEXT + " "
+             + quality_send.CONSENT_TEXT + " " + quality_send.SET_ID_TEXT + " " + quality_send.LOCAL_TEXT
+             + " 점검을 마친 뒤 5분이 지나면 다시 점검해야 보낼 수 있습니다. 오류 문항이 10%를 넘은 점검 결과는 보내지 않으며, "
+             "피드백은 점검 한 번에 한 번만 보낼 수 있습니다."),
             ("업데이트", "새 버전이 있으면 위쪽 상태 표시 맨 앞에 '▲ 새 버전 있음'이 깜박입니다. 누르면 설치됩니다. "
              "안 보이면 [도움말] > '업데이트 확인/설치'."),
             ("VS Code의 Claude에서 쓰기", "[도움말] > 'VS Code의 Claude에 RAG 저장소 연결하기'를 따라 하세요. 머리말 "
@@ -6831,12 +6855,11 @@ class App:
     _QUALITY_NOTES = {
         "auto": "쉬운 점검: 등록한 문서의 제목을 그대로 질문으로 쓰므로 정확도가 실제보다 높게 나옵니다. 등록·검색이 제대로 "
                 "되는지 빠르게 확인하는 용도입니다.",
-        "auto_local": " 이 저장소는 문서 목록을 받을 수 없어 이 PC의 등록 기록을 씁니다. 기록에는 저장소 구분이 없어 다른 "
-                      "저장소에 등록한 문서는 '못 찾음'으로 나올 수 있고, 개인 저장소에만 등록한 문서 제목도 검색어로 이 저장소에 "
-                      "전송될 수 있습니다.",
+        "auto_local": " 이 PC에서 이 저장소에 등록한 기록이 있는 문서만 씁니다. 개인 저장소에만 등록한 문서와 저장소 구분이 "
+                      "없는 4.10.0까지의 등록 기록은 쓰지 않습니다.",
         "user": "한 줄에 하나씩 '질문 | 정답 문서'로 적습니다. 정답 문서는 파일 이름(확장자 생략 가능) 또는 파일 이름에 든 "
                 "문서 번호입니다. 목록은 이 PC에만 저장하며, 서버에는 질문이 검색어로 하나씩 나갈 뿐 정답과 목록은 보내지 "
-                "않습니다. CSV 파일은 질문, 정답 문서 2열입니다. #으로 시작하는 줄은 건너뛰므로, #으로 시작하는 질문은 앞에 \\를 "
+                "않습니다. 엑셀(.xlsx 첫 시트)·CSV 파일은 1열 질문, 2열 정답 문서입니다. #으로 시작하는 줄은 건너뛰므로, #으로 시작하는 질문은 앞에 \\를 "
                 "붙입니다(파일에서 불러오면 자동).",
     }
     _QUALITY_ERRORS = {
@@ -6888,6 +6911,20 @@ class App:
         note.pack(fill="x", pady=(px(2), 0))
 
         user_frame = tk.Frame(panel)
+        # 4.11.0: 입력 예시(직접 적는 형식 + 엑셀 2열)
+        example = tk.Frame(user_frame)
+        example.pack(fill="x", pady=(px(2), px(4)))
+        small = (KOREAN_FONT, 9)
+        tk.Label(example, text="입력 예시", font=(KOREAN_FONT, 9, "bold")).grid(row=0, column=0, sticky="nw", padx=(0, px(10)))
+        tk.Label(example, text="\n".join(f"{q} | {d}" for q, d in search_quality.EXAMPLES), font=small, justify="left",
+                 fg=ui_theme.SUBTEXT).grid(row=0, column=1, sticky="nw")
+        tk.Label(example, text="엑셀 예시", font=(KOREAN_FONT, 9, "bold")).grid(row=1, column=0, sticky="nw", padx=(0, px(10)))
+        table = tk.Frame(example, bg="#c9d1e0")  # 칸 사이 1px가 표 선으로 보인다
+        table.grid(row=1, column=1, sticky="nw", pady=(px(3), 0))
+        for r, cells in enumerate((("질문 (1열)", "정답 문서 (2열)"), *search_quality.EXAMPLES)):
+            for c, cell in enumerate(cells):
+                tk.Label(table, text=cell, font=small, anchor="w", padx=px(6), bg="#eef1f8" if r == 0 else "white").grid(
+                    row=r, column=c, sticky="nsew", padx=(1 if c == 0 else 0, 1), pady=(1 if r == 0 else 0, 1))
         text_row = tk.Frame(user_frame)
         text_row.pack(fill="x")
         scrollbar = tk.Scrollbar(text_row)
@@ -6898,6 +6935,7 @@ class App:
         file_row = tk.Frame(user_frame)
         file_row.pack(fill="x", pady=(px(3), 0))
         tk.Button(file_row, text="질문 파일 불러오기...", command=self._load_quality_file).pack(side="left")
+        tk.Button(file_row, text="예시 엑셀 내려받기...", command=self._save_quality_example).pack(side="left", padx=(px(6), 0))
         tk.Button(file_row, text="목록 저장(이 PC)", command=self._save_quality_questions).pack(side="left", padx=(px(6), 0))
 
         run_row = tk.Frame(panel)
@@ -6912,14 +6950,180 @@ class App:
         status.pack(fill="x", pady=(px(4), 0))
         result = tk.Label(panel, text="", anchor="w", justify="left", font=(KOREAN_FONT, 10, "bold"))
         result.pack(fill="x")
-        panel.bind("<Configure>", lambda e: [w.config(wraplength=max(e.width - 4, 200)) for w in (note, status, result)])
+        send = self._build_quality_send(panel)
+        panel.bind("<Configure>", lambda e: [w.config(wraplength=max(e.width - 4, 200))
+                                             for w in (note, status, result, send["note"], send["status"])])
 
-        self._quality = {"running": False, "stop": None, "report": None, "loaded": False}
+        self._quality = {"running": False, "stop": None, "report": None, "loaded": False, "loading": False, "sending": False, "check": None,
+                         "eval_closed": False, "feedback_closed": False, "set_ids": {}}
+        self._quality_sender = quality_send.Sender()
         self.quality_widgets = {"open": open_btn, "panel": panel, "store": store_var, "k": k_var, "mode": mode_var,
                                 "count": count_var, "count_frame": count_frame, "note": note, "user_frame": user_frame,
                                 "text": text, "start": start_btn, "stop": stop_btn, "export": export_btn,
-                                "status": status, "result": result, "run_row": run_row}
+                                "status": status, "result": result, "run_row": run_row, "send": send}
         self._refresh_quality_mode()
+
+    # -- 4.11.0: 점검 결과·피드백 보내기(quality_send.py). 확인란(기본 꺼짐)을 켜고, 누르고, 확인 창에서 '예'를 눌러야 한 번
+    #    보낸다. 자동 전송·자동 재시도 없음. 끝까지 마친 점검이고 서버에 도구가 있을 때만 칸이 보인다. --
+    _RATING_UNSET = "-"  # 빈 글자면 Tk 라디오단추가 모두 눌린 모양(tristate)이 된다
+
+    def _build_quality_send(self, parent) -> dict:
+        px = ui_theme.px
+        frame = tk.Frame(parent)
+        agree = tk.BooleanVar(self.root, value=False)
+        check = tk.Checkbutton(frame, text="점검 결과·피드백을 서버로 보내기(선택)", variable=agree,
+                               command=self._refresh_quality_send)
+        check.pack(anchor="w", pady=(px(6), 0))
+        note = tk.Label(frame, fg=ui_theme.SUBTEXT, font=(KOREAN_FONT, 9), anchor="w", justify="left",
+                        text="\n".join((quality_send.SENT_ITEMS_TEXT, quality_send.CONSENT_TEXT,
+                                         quality_send.SET_ID_TEXT + " " + quality_send.LOCAL_TEXT)))
+        note.pack(fill="x")
+        eval_row = tk.Frame(frame)
+        eval_btn = tk.Button(eval_row, text="점검 결과 보내기...", command=self.send_quality_report, state="disabled")
+        eval_btn.pack(side="left")
+        feedback_row = tk.Frame(frame)
+        rating = tk.StringVar(self.root, value=self._RATING_UNSET)
+        tk.Label(feedback_row, text="검색 결과:").pack(side="left")
+        radios = []
+        for code, label in quality_send.RATINGS:
+            radio = tk.Radiobutton(feedback_row, text=label, value=code, variable=rating, command=self._refresh_quality_send)
+            radio.pack(side="left", padx=(px(4), 0))
+            radios.append(radio)
+        labels = [label for _code, label in quality_send.REASONS]
+        reason = ttk.Combobox(feedback_row, values=labels, state="disabled", width=24)
+        reason.set(labels[0])
+        reason.pack(side="left", padx=(px(8), 0))
+        feedback_btn = tk.Button(feedback_row, text="보내기...", command=self.send_quality_feedback, state="disabled")
+        feedback_btn.pack(side="left", padx=(px(8), 0))
+        status = tk.Label(frame, text="", anchor="w", justify="left")
+        status.pack(side="bottom", fill="x", pady=(px(2), 0))
+        return {"frame": frame, "agree": agree, "check": check, "note": note, "eval_row": eval_row, "eval": eval_btn,
+                "feedback_row": feedback_row, "rating": rating, "radios": radios, "reason": reason,
+                "feedback": feedback_btn, "status": status}
+
+    def _reset_quality_send(self):
+        """새 점검을 시작할 때: 동의·선택·보낸 표시를 처음 상태로."""
+        self._quality.update(check=None, eval_closed=False, feedback_closed=False)
+        s = self.quality_widgets["send"]
+        s["agree"].set(False)
+        s["rating"].set(self._RATING_UNSET)
+        s["reason"].set(quality_send.REASONS[0][1])
+        s["status"].config(text="")
+        self._refresh_quality_send()
+
+    def _refresh_quality_send(self):
+        s, q = self.quality_widgets["send"], self._quality
+        check = q["check"]
+        if check is not None and self._quality_sender.fingerprint(check["store"]) != check["fingerprint"]:
+            check = q["check"] = None  # 다른 저장소의 결과가 되므로 보내기 칸을 닫는다
+            self._set_quality_status(quality_send.CHANGED_TEXT, ui_theme.WARNING)
+        show = {tool: check is not None and self._quality_sender.visible(check["store"], tool)
+                for tool in (quality_send.EVAL_TOOL, quality_send.FEEDBACK_TOOL)}
+        if not any(show.values()):
+            s["frame"].pack_forget()
+            return
+        s["frame"].pack(fill="x")
+        for tool, row in ((quality_send.EVAL_TOOL, "eval_row"), (quality_send.FEEDBACK_TOOL, "feedback_row")):
+            if show[tool]:
+                s[row].pack(fill="x", pady=(ui_theme.px(4), 0))
+            else:
+                s[row].pack_forget()
+        ready = s["agree"].get() and not q["sending"]
+        problem = quality_send.eval_problem(q["report"])
+        s["eval"].config(state="normal" if ready and not problem and not q["eval_closed"] else "disabled")
+        choose = ready and not q["feedback_closed"]
+        rating = s["rating"].get()
+        for radio in s["radios"]:
+            radio.config(state="normal" if choose else "disabled")
+        if rating in (self._RATING_UNSET, "correct"):  # '맞음'에는 사유를 붙이지 않는다
+            s["reason"].set(quality_send.REASONS[0][1])
+        s["reason"].config(state="readonly" if choose and rating not in (self._RATING_UNSET, "correct") else "disabled")
+        s["feedback"].config(state="normal" if choose and rating != self._RATING_UNSET else "disabled")
+
+    def _quality_send_allowed(self, check: dict) -> bool:
+        """저장소 주소(키)가 그대로이고 점검을 마친 지 5분이 지나지 않았는지. 아니면 안내하고 단추를 끈다."""
+        q = self._quality
+        if q["check"] is check and quality_send.too_old(check["finished"]):
+            q["eval_closed"] = q["feedback_closed"] = True
+            self.quality_widgets["send"]["status"].config(text=quality_send.TOO_OLD_TEXT, fg=ui_theme.WARNING)
+        self._refresh_quality_send()
+        return q["check"] is check and not q["sending"]
+
+    def _send_quality(self, tool: str, make_args, what: str, closed: str):
+        """확인 창 -> 작업 스레드에서 한 번 보내기. make_args는 '예'를 누른 뒤에만 부른다."""
+        s, q = self.quality_widgets["send"], self._quality
+        check = q["check"]
+        if check is None or q["sending"] or q[closed] or not s["agree"].get():
+            return
+        if not self._quality_send_allowed(check) or q[closed]:
+            return
+        wait = self._quality_sender.wait_seconds(check["store"], tool)
+        if wait:
+            s["status"].config(text=quality_send.SendResult("rate_limited", wait).text, fg=ui_theme.WARNING)
+            return
+        what = f"대상 저장소: {dict(self._QUALITY_STORES)[check['store']]}\n{what}"
+        message = "\n\n".join((what, quality_send.CONSENT_TEXT, quality_send.SET_ID_TEXT, "보낼까요?"))
+        if not messagebox.askyesno("서버로 보내기 확인", message, default="no"):
+            s["status"].config(text="보내지 않았습니다.", fg=ui_theme.SUBTEXT)
+            return
+        if not self._quality_send_allowed(check) or q[closed]:  # 확인 창이 떠 있는 동안 바뀌었거나 오래됨
+            return
+        args = make_args(check)
+        if args is None:
+            s["status"].config(text="값이 규칙에 맞지 않아 보내지 않았습니다.", fg=ui_theme.WARNING)
+            return
+        q["sending"] = True
+        s["status"].config(text="보내는 중…", fg=ui_theme.SUBTEXT)
+        self._refresh_quality_send()
+
+        def done(result):
+            q["sending"] = False
+            if not isinstance(result, quality_send.SendResult):
+                result = quality_send.SendResult(quality_send.K_UNKNOWN)
+            if q["check"] is check:  # 그 사이 새 점검을 시작했으면 옛 결과의 표시는 남기지 않는다
+                # 피드백은 서버가 받았는지 모르면 다시 보내지 않는다(두 번 세지 않게). 점검 결과는 서버가 같은 내용을 걸러 낸다
+                if result.kind in quality_send.NO_RESEND or (
+                        result.kind == quality_send.K_UNKNOWN and tool == quality_send.FEEDBACK_TOOL):
+                    q[closed] = True
+                s["status"].config(text=result.text,
+                                   fg=ui_theme.SUCCESS if result.kind == quality_send.K_OK else ui_theme.WARNING)
+                if result.kind == "forbidden":  # 보내기 칸이 사라지므로 이유는 위쪽 상태 줄에 남긴다
+                    self._set_quality_status(result.text, ui_theme.WARNING)
+            self._refresh_quality_send()
+
+        try:
+            self._run_in_worker(self.root, lambda: self._quality_sender.send(check["store"], tool, args,
+                                                                                 check["fingerprint"]), done)
+        except Exception as e:  # noqa: BLE001 - 스레드를 못 만듦
+            done(e)
+
+    def send_quality_report(self):
+        report = self._quality["report"]
+        if report is None or quality_send.eval_problem(report):
+            return
+        k = self._bounded_int(self.quality_widgets["k"].get(), search_quality.DEFAULT_K, search_quality.MAX_K)
+
+        def make_args(check):
+            key = "custom" if check["check"] == "custom" else f"auto.{check['store']}"
+            set_id = search_quality.set_id_for(key, check["questions"], self._quality["set_ids"])
+            return quality_send.eval_args(check["store"], check["check"], k, report.rows, set_id)
+
+        self._send_quality(quality_send.EVAL_TOOL, make_args,
+                           f"점검 결과 {len(report.rows)}문항의 숫자를 서버로 보냅니다.\n" + quality_send.SENT_ITEMS_TEXT
+                           + "\n" + quality_send.LOCAL_TEXT,
+                           "eval_closed")
+
+    def send_quality_feedback(self):
+        s = self.quality_widgets["send"]
+        rating = s["rating"].get()
+        reason = {label: code for code, label in quality_send.REASONS}.get(s["reason"].get())
+        labels = dict(quality_send.RATINGS)
+        if rating not in labels:
+            return
+        self._send_quality(quality_send.FEEDBACK_TOOL,
+                           lambda check: quality_send.feedback_args(check["store"], rating, reason, 1),
+                           f"결과 평가 '{labels[rating]}'({s['reason'].get()})를 서버로 보냅니다. 점검 한 번에 한 번만 보낼 수 "
+                           "있습니다.", "feedback_closed")
 
     def _toggle_quality_panel(self):
         w = self.quality_widgets
@@ -6965,18 +7169,46 @@ class App:
 
     def _load_quality_file(self):
         path = filedialog.askopenfilename(title="질문 파일 불러오기",
-                                          filetypes=[("CSV·텍스트", "*.csv *.txt"), ("모든 파일", "*.*")])
+                                          filetypes=[("엑셀·CSV·텍스트", "*.xlsx *.csv *.txt"),
+                                                     ("엑셀", "*.xlsx"), ("CSV·텍스트", "*.csv *.txt"),
+                                                     ("모든 파일", "*.*")])
+        if not path:
+            return
+        if self._quality["loading"]:
+            return
+        self._quality["loading"] = True
+        self._set_quality_status("파일을 읽는 중…")
+
+        def done(questions):
+            self._quality["loading"] = False
+            if not isinstance(questions, list):  # 예상한 오류만 고정 문구가 있다
+                self._set_quality_status(str(questions) if isinstance(questions, search_quality.QualityError)
+                                         else "파일을 읽지 못했습니다.", ui_theme.WARNING)
+                return
+            if not questions:  # 적어 둔 내용은 그대로 둔다
+                self._set_quality_status("불러온 질문이 없습니다.", ui_theme.WARNING)
+                return
+            text = self.quality_widgets["text"]
+            text.delete("1.0", "end")
+            text.insert("1.0", search_quality.to_text(questions))
+            self._set_quality_status(f"질문 {len(questions)}개를 불러왔습니다. [목록 저장(이 PC)]을 누르면 다음에도 쓸 수 있습니다.")
+
+        try:  # 크거나 이상한 파일을 읽는 동안 화면이 멈추지 않게 작업 스레드에서
+            self._run_in_worker(self.root, lambda: search_quality.read_file(path), done)
+        except Exception as e:  # noqa: BLE001 - 스레드를 못 만듦
+            done(e)
+
+    def _save_quality_example(self):
+        path = filedialog.asksaveasfilename(title="예시 엑셀 내려받기", defaultextension=".xlsx",
+                                            initialfile="질문목록_예시.xlsx", filetypes=[("엑셀", "*.xlsx")])
         if not path:
             return
         try:
-            questions = search_quality.read_file(path)
+            search_quality.export_example(path)
         except search_quality.QualityError as e:
-            self._set_quality_status(str(e), ui_theme.WARNING)
+            self._set_quality_status(str(e), ui_theme.DANGER)
             return
-        text = self.quality_widgets["text"]
-        text.delete("1.0", "end")
-        text.insert("1.0", search_quality.to_text(questions))
-        self._set_quality_status(f"질문 {len(questions)}개를 불러왔습니다. [목록 저장(이 PC)]을 누르면 다음에도 쓸 수 있습니다.")
+        self._set_quality_status("예시 엑셀을 저장했습니다. 내용을 바꿔 저장한 뒤 [질문 파일 불러오기...]로 여세요.", ui_theme.SUCCESS)
 
     def _save_quality_questions(self):
         questions = self._quality_input_questions()
@@ -6998,11 +7230,12 @@ class App:
         except ValueError:
             return default
 
-    def _quality_documents(self, store: str) -> list[tuple[str, str]]:
-        """자동 점검용 (source, title) 목록(작업 스레드). 개인은 서버의 내 문서 목록, 공용·전략기획실은 이 PC의 등록 기록."""
+    def _quality_documents(self, store: str) -> tuple[list[tuple[str, str]], int]:
+        """자동 점검용 ((source, title) 목록, 저장소 구분이 없어 뺀 기록 수) - 작업 스레드. 개인은 서버의 내 문서 목록,
+        공용·전략기획실은 이 PC의 등록 기록 가운데 그 저장소에 저장한 문서만(4.11.0)."""
         if store == "mine":
-            return register.quality_my_documents()
-        return search_quality.local_documents(register.EXTRACTED_TEXT_DIR)
+            return register.quality_my_documents(), 0
+        return search_quality.local_documents(register.EXTRACTED_TEXT_DIR, store, register.read_dump_header)
 
     def start_quality_check(self):
         if self.busy or self._quality["running"]:
@@ -7023,14 +7256,17 @@ class App:
                 return
         elif store != "mine" and not messagebox.askyesno(
                 "자동 점검 확인",
-                f"이 PC에서 등록한 문서의 제목을 {dict(self._QUALITY_STORES)[store]} 저장소에 검색어로 보냅니다.\n"
-                "개인 저장소에만 등록한 문서 제목도 검색어로 이 저장소에 전송될 수 있습니다.\n\n계속할까요?", default="no"):
+                f"이 PC에서 {dict(self._QUALITY_STORES)[store]} 저장소에 등록한 문서의 제목을 그 저장소에 검색어로 보냅니다.\n"
+                "개인 저장소에만 등록한 문서와 저장소 구분이 없는 이전 등록 기록은 보내지 않습니다.\n\n계속할까요?", default="no"):
             self._set_quality_status("점검을 시작하지 않았습니다.")
             return
         count = self._bounded_int(w["count"].get(), search_quality.DEFAULT_AUTO_COUNT, search_quality.MAX_QUESTIONS)
         stop = threading.Event()
         progress = {"done": 0, "total": 0, "wait": 0}
         self._quality.update(running=True, stop=stop, report=None)
+        self._reset_quality_send()
+        found = {"questions": questions, "skipped": 0, "finished": quality_send.stamp(),
+                 "fingerprint": self._quality_sender.fingerprint(store)}
         self.busy = True
         w["start"].config(state="disabled")
         w["stop"].config(state="normal")
@@ -7043,9 +7279,17 @@ class App:
         def job():
             items = questions
             if items is None:
-                items = search_quality.auto_questions(self._quality_documents(store), count)
+                documents, found["skipped"] = self._quality_documents(store)
+                items = found["questions"] = search_quality.auto_questions(documents, count)
             progress["total"] = len(items)
-            return search_quality.run_check(items, lambda q: register.quality_search(store, q), stop, on_progress)
+            report = search_quality.run_check(items, lambda q: register.quality_search(store, q), stop, on_progress)
+            found["finished"] = quality_send.stamp()
+            if report.rows and not (report.stopped or report.aborted):
+                self._quality_sender.find_tools(store)  # 보내기 칸을 보일지(도구 목록만 확인)
+            return report
+
+        def done(report):
+            self._quality_done(report, store, "auto" if mode == "auto" else "custom", found)
 
         def tick():
             if self._quality["stop"] is not stop or not self._quality["running"]:
@@ -7063,16 +7307,16 @@ class App:
 
         tick()
         try:
-            self._run_in_worker(self.root, job, self._quality_done)
+            self._run_in_worker(self.root, job, done)
         except Exception as e:  # noqa: BLE001 - 스레드를 못 만듦
-            self._quality_done(e)
+            done(e)
 
     def stop_quality_check(self):
         if self._quality["running"]:
             self._quality["stop"].set()
             self.quality_widgets["stop"].config(state="disabled")
 
-    def _quality_done(self, report):
+    def _quality_done(self, report, store: str, check: str, found: dict):
         w = self.quality_widgets
         self._quality["running"] = False
         self.busy = False
@@ -7083,9 +7327,12 @@ class App:
             self._set_quality_status("점검하지 못했습니다. " + reason, ui_theme.DANGER)
             return
         self._quality["report"] = report
+        skipped = (f"저장소 구분이 없는 이전 등록 기록 {found['skipped']}건은 제외했습니다. 이미 등록한 문서를 다시 등록하지 마세요"
+                   f"({dict(self._QUALITY_STORES)[store]} 저장소에 중복 저장됩니다). '내 질문으로 점검'을 쓰세요.") \
+            if found["skipped"] else ""
         if not report.total:
-            self._set_quality_status("점검할 문서를 찾지 못했습니다. 문서를 등록한 뒤 다시 하거나 '내 질문으로 점검'을 쓰세요.",
-                                     ui_theme.WARNING)
+            self._set_quality_status("점검할 문서를 찾지 못했습니다. " + (
+                skipped or "문서를 등록한 뒤 다시 하거나 '내 질문으로 점검'을 쓰세요."), ui_theme.WARNING)
             return
         text = f"{len(report.rows)}/{report.total}문항 점검"
         if report.errors:
@@ -7096,10 +7343,17 @@ class App:
             text = f"{self._QUALITY_ERRORS[report.aborted]} {text}"
         else:
             text = "완료: " + text
+        if skipped:
+            text += ". " + skipped
         bad = report.stopped or report.aborted or report.errors
         self._set_quality_status(text, ui_theme.WARNING if bad else ui_theme.SUCCESS)
         w["export"].config(state="normal" if report.rows else "disabled")
         self._render_quality_result()
+        if report.rows and not (report.stopped or report.aborted):  # 중지·중단한 점검은 보내지 않는다
+            self._quality["check"] = {"store": store, "check": check, "questions": found["questions"],
+                                      "finished": found["finished"], "fingerprint": found["fingerprint"]}
+            w["send"]["status"].config(text=quality_send.eval_problem(report), fg=ui_theme.WARNING)
+        self._refresh_quality_send()
 
     def _render_quality_result(self):
         report = self._quality["report"]
